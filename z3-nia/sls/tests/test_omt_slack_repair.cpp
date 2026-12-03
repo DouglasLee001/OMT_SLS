@@ -1,7 +1,6 @@
 // Isolated native candidate semantics. No solver CLI or benchmark run.
 #include "../src/nia_ls.h"
 #include "../src/nia_omt_input.h"
-#include "../src/nia_omt_difference.h"
 #include <gmpxx.h>
 
 // Record an unsafe request before GMP executes it. This makes the huge-exponent
@@ -14,13 +13,11 @@ void slack_test_power(mpz_ptr result,mpz_srcptr base,unsigned long exponent) {
     }
     mpz_pow_ui(result,base,exponent);
 }
-#ifndef OMT_SLACK_BASELINE
 #pragma push_macro("mpz_pow_ui")
 #undef mpz_pow_ui
 #define mpz_pow_ui slack_test_power
 #include "../src/nia_omt_slack_repair.h"
 #pragma pop_macro("mpz_pow_ui")
-#endif
 #include <functional>
 #include <iostream>
 #include <limits>
@@ -101,14 +98,7 @@ struct Fixture {
     }
     std::vector<Move> moves(const Move& primary,const std::set<size_t>& derived={},
                           const std::function<bool()>& budget=[](){return true;},size_t cap=16) const {
-#ifdef OMT_SLACK_BASELINE
-        std::set<size_t> fixed=derived;
-        for(auto item:primary)fixed.insert(item.first);
-        auto move=nia::difference_branch_move(solver,x,lo,hi,primary,fixed,budget);
-        return move.empty()?std::vector<Move>{}:std::vector<Move>{move};
-#else
         return nia::omt_slack_repair_moves(solver,x,lo,hi,primary,derived,budget,cap);
-#endif
     }
 };
 bool contains(const Fixture& fixture,const std::vector<Move>& moves,const Values& target) {
@@ -147,9 +137,6 @@ void gram_slice(bool second) {
               "Gram slice has no feasible equal/opposite improvement");
     }
     const Move primary={{second?size_t(0):size_t(1),0}};
-    auto difference=nia::difference_branch_move(fixture.solver,fixture.x,fixture.lo,fixture.hi,
-                                               primary,{primary[0].first,2},[](){return true;});
-    check(difference.empty(),"existing equal-coefficient difference repair cannot make the Gram move");
     const auto before=fixture.x;const auto rng=fixture.solver.mt;
     auto moves=fixture.moves(primary,{2});
     const Values target=second?Values{0,59,148227}:Values{25,0,22225};
@@ -290,9 +277,8 @@ void arithmetic_resource_limits() {
     check(sum.moves({{0,0}}).empty(),"oversized polynomial sums discard earlier proposals");
 }
 }
-int main(int argc,char** argv) {
+int main() {
     gram_slice(false);gram_slice(true);
-    if(argc>1&&std::string(argv[1])=="--gram-only")return failures?1:0;
     signed_thresholds();equalities();projected_coefficients_and_unsupported_rows();
     clauses_bounds_and_cancellation();large_exact_values();traversal_cap();arithmetic_resource_limits();
     if(failures)return 1;

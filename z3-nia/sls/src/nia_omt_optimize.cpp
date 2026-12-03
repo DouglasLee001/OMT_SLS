@@ -3,8 +3,6 @@
 #include "nia_omt_input.h"
 #include "nia_omt_repair.h"
 #include "nia_omt_neighborhood.h"
-#include "nia_omt_difference.h"
-#include "nia_omt_disjunctive.h"
 #include "nia_omt_feasibility.h"
 #include "nia_omt_large_target.h"
 #include "nia_omt_unbounded.h"
@@ -404,66 +402,7 @@ struct State {
         if(full)for(size_t l:s._vars[v].literal_idxs){auto& lit=s._lits[l];if(lit.is_nia_lit)roots(coefficients(lit.coff_terms,integer(lit.key),v),points,v);}
         points.erase(x[v]);return {points.begin(),points.end()};
     }
-    // Probe the strict frontier of our own objective while jointly changing
-    // two objective coordinates. Unequal changes matter for product objectives:
-    // (3,7)->(5,4) improves area although no opposite unit exchange does so.
-    std::vector<Move> frontier_probes(uint64_t radius,const std::function<bool()>& in_budget,size_t cap=24) {
-        std::vector<Move> result;
-        cap=std::min(cap,size_t(64));
-        if(!cap||!unsat.empty()||objective_variables.size()<2||objective_variables.size()>8||!in_budget())return result;
-        struct Probe {Move move;Int gap,distance;};
-        std::vector<Probe> probes;std::set<Move> seen;
-        const Int desired=objective+(minimize?-1:1);
-        bool enough=false;
-        for(size_t i:objective_variables){
-            if(enough)break;if(!s._vars[i].is_nia)continue;
-            for(size_t j:objective_variables){
-                if(enough)break;if(j==i||!s._vars[j].is_nia)continue;
-                std::set<__int128_t> unique_points;
-                for(int step:{-1,1,-2,2,-3,3,-4,4}){
-                    Int q=integer(x[i])+step;__int128_t value;
-                    if(parse_omt_integer(q.get_str(),value)&&value>=lo[i]&&value<=hi[i])unique_points.insert(value);
-                }
-                for(int sign:{-1,1}){
-                    Int q=integer(x[i])+sign*Int(std::min(uint64_t(16),radius));__int128_t value;
-                    if(parse_omt_integer(q.get_str(),value)&&value>=lo[i]&&value<=hi[i]&&value!=x[i])unique_points.insert(value);
-                }
-                // A genuine domain endpoint can expose a completely new
-                // shape beyond the local radius. Ignore the representation
-                // limits used for an otherwise unbounded variable.
-                const __int128_t maximum=__int128_t((__uint128_t(1)<<127)-1),minimum=-maximum-1;
-                if(lo[i]!=minimum&&lo[i]!=x[i])unique_points.insert(lo[i]);
-                if(hi[i]!=maximum&&hi[i]!=x[i])unique_points.insert(hi[i]);
-                std::vector<__int128_t> points(unique_points.begin(),unique_points.end());
-                std::stable_sort(points.begin(),points.end(),[&](auto a,auto b){return abs(integer(a)-integer(x[i]))<abs(integer(b)-integer(x[i]));});
-                for(auto value:points){
-                    if(!in_budget())return {};
-                    const auto previous=x[i];x[i]=value;
-                    std::vector<Int> a;
-                    try{a=coefficients(s.omt_objective_terms,integer(s.omt_objective_constant),j);}
-                    catch(...){x[i]=previous;throw;}
-                    x[i]=previous;
-                    if(a.empty())continue;a[0]-=desired;
-                    std::set<__int128_t> partners;roots(a,partners,j);
-                    for(auto partner:partners){
-                        if(!in_budget())return {};
-                        if(partner==x[j])continue;
-                        auto e=evaluate({{i,value},{j,partner}});
-                        if(e.cost==UINT64_MAX||!better(e.objective,objective)||e.move.empty()||!seen.insert(e.move).second)continue;
-                        const Int distance=abs(integer(value)-integer(x[i]))+abs(integer(partner)-integer(x[j]));
-                        probes.push_back({std::move(e.move),abs(e.objective-objective),distance});
-                        if(probes.size()>=512){enough=true;break;}
-                    }
-                    if(enough)break;
-                }
-            }
-        }
-        if(!in_budget())return {};
-        std::stable_sort(probes.begin(),probes.end(),[](const Probe& a,const Probe& b){return a.gap!=b.gap?a.gap<b.gap:a.distance<b.distance;});
-        for(auto& probe:probes){result.push_back(std::move(probe.move));if(result.size()==cap)break;}
-        if(!in_budget())return {};
-        return result;
-    }
+
 };
 
 bool write_model(const ls_solver& s,const Assignment& x,const std::string& path,
@@ -528,7 +467,6 @@ int run_omt_optimization(ls_solver& solver,const std::string& input,bool initial
     unsigned optimality_sat_models_accepted=0;
     uint64_t slack_calls=0,slack_proposals=0,slack_selections=0;
     double slack_seconds=0;
-    uint64_t objective_neighborhood_evaluations=0;
     unsigned initial_z3_attempts=0;
     double initial_z3_seconds=0;
     bool initial_z3_model_accepted=false;
@@ -893,17 +831,7 @@ int run_omt_optimization(ls_solver& solver,const std::string& input,bool initial
                         scan=state.repair_variables(scan,solver.mt);
                     }
                     State::Evaluation selected;bool have=false;
-                    std::vector<Move> linear_probes,raw_slack_probes;
-                    // This switch concerns feasible objective-improvement
-                    // neighborhoods only. Initial/infeasible repair, restart
-                    // kicks and accepted-direction acceleration retain their
-                    // shared definition-projection primitive.
-                    auto objective_candidate=[&](Move move){
-                        if(feasible&&optimality_options.sls_objective_neighborhoods)
-                            ++objective_neighborhood_evaluations;
-                        return state.evaluate(std::move(move),
-                            !feasible||optimality_options.sls_objective_neighborhoods,!feasible);
-                    };
+                    std::vector<Move> raw_slack_probes;
                     auto ranking=[&](const State::Evaluation& e){
                         uint64_t cost=e.cost;double distance=e.distance;
                         // Virtual strict bound uses ONLY our own incumbent.
@@ -917,10 +845,7 @@ int run_omt_optimization(ls_solver& solver,const std::string& input,bool initial
                     };
                     auto choose=[&](State::Evaluation e){
                         if(e.move.empty()||e.cost==UINT64_MAX)return;
-                        if(feasible&&e.violations){
-                            if(optimality_options.sls_objective_neighborhoods&&linear_probes.size()<12&&better(e.objective,state.objective))linear_probes.push_back(std::move(e.move));
-                            return;
-                        }
+                        if(feasible&&e.violations)return;
                         if(feasible&&!better(e.objective,state.objective))return;
                         if(!feasible&&has_best&&better(state.objective,best_value)&&!better(e.objective,best_value))return;
                         auto a=ranking(e),b=have?ranking(selected):std::make_pair(UINT64_MAX,1e300);
@@ -929,29 +854,15 @@ int run_omt_optimization(ls_solver& solver,const std::string& input,bool initial
                     for(size_t v:scan){
                         unsigned saved_slack=0;
                         for(auto value:state.candidates(v,radius,true)){
-                            auto evaluated=objective_candidate({{v,value}});
+                            // Feasible coordinate probes are scored directly;
+                            // definition projection remains a repair primitive.
+                            auto evaluated=state.evaluate({{v,value}},!feasible,!feasible);
                             // Keep the decision request, not its projected cost alias.
                             if(optimality_options.slack_repair&&feasible&&evaluated.violations
                                &&better(evaluated.objective,state.objective)&&saved_slack<2&&raw_slack_probes.size()<24){
                                 raw_slack_probes.push_back({{v,value}});++saved_slack;
                             }
                             choose(std::move(evaluated));
-                        }
-                        // Fit the effective coordinate objective after equality
-                        // projection; this also handles polynomial auxiliaries.
-                        if(optimality_options.sls_objective_neighborhoods&&feasible&&solver._vars[v].is_nia){
-                            int direction=integer(state.hi[v])-integer(state.x[v])>=2?1:-1;
-                            Int p1=integer(state.x[v])+direction,p2=integer(state.x[v])+2*direction;
-                            __int128_t v1,v2;
-                            if(parse_omt_integer(p1.get_str(),v1)&&parse_omt_integer(p2.get_str(),v2)){
-                                auto e1=objective_candidate({{v,v1}}),e2=objective_candidate({{v,v2}});
-                                if(e1.cost!=UINT64_MAX&&e2.cost!=UINT64_MAX){
-                                    Int a=(e2.objective-2*e1.objective+state.objective)/2;
-                                    Int b=e1.objective-state.objective-a;
-                                    if(a!=0){Int q,n=-b,den=2*a;mpz_fdiv_q(q.get_mpz_t(),n.get_mpz_t(),den.get_mpz_t());
-                                        for(int d=-2;d<=2;++d){Int point=integer(state.x[v])+direction*(q+d);__int128_t value;if(parse_omt_integer(point.get_str(),value))choose(objective_candidate({{v,value}}));}}
-                                }
-                            }
                         }
                         if(elapsed()>=exploration_until)break;
                         if(feasible&&have&&scan.size()>100)break;
@@ -963,28 +874,6 @@ int run_omt_optimization(ls_solver& solver,const std::string& input,bool initial
                         for(auto move:zero_product_moves(solver,state.x,state.lo,state.hi,repair_clauses,32)){
                             choose(state.evaluate(std::move(move),true,true));
                             if(elapsed()>=timeout)break;
-                        }
-                    }
-                    // Coupled exchanges also cross discrete coordinate optima.
-                    if(optimality_options.sls_objective_neighborhoods&&feasible&&!have&&variables.size()<=100){
-                        unsigned count=0;
-                        for(size_t i:scan){for(size_t j:scan){if(j<=i||!solver._vars[i].is_nia||!solver._vars[j].is_nia)continue;
-                            for(int sign:{-1,1}){Int a=integer(state.x[i])+sign*Int(radius),b=integer(state.x[j])-sign*Int(radius);__int128_t va,vb;
-                                if(parse_omt_integer(a.get_str(),va)&&parse_omt_integer(b.get_str(),vb))choose(objective_candidate({{i,va},{j,vb}}));}
-                            if(++count>=1000||elapsed()>=timeout)break;}if(count>=1000||elapsed()>=timeout)break;}
-                    }
-                    if(optimality_options.sls_objective_neighborhoods&&feasible&&!have&&variables.size()<=100){
-                        const double until=std::min(timeout,elapsed()+.5);
-                        auto in_budget=[&](){return elapsed()<until;};
-                        for(const auto& probe:linear_probes){
-                            for(unsigned branch=0;branch<3&&in_budget();++branch){
-                                auto move=difference_branch_move(solver,state.x,state.lo,state.hi,probe,{},in_budget,branch);
-                                if(!move.empty()){
-                                    auto candidate=state.evaluate(std::move(move),false);
-                                    if(!candidate.violations)choose(std::move(candidate));
-                                }
-                            }
-                            if(!in_budget())break;
                         }
                     }
                     // Repair an improving raw probe through a general integer
@@ -1013,46 +902,6 @@ int run_omt_optimization(ls_solver& solver,const std::string& input,bool initial
                         if(have)++slack_selections;
                         slack_seconds+=elapsed()-began;
                         next_slack=elapsed()+1;
-                    }
-                    // Follow the strict frontier of our own nonlinear
-                    // objective. A container can need a wider AND shorter
-                    // shape before any valid placement improves its area.
-                    // Sparse invocation preserves the established operators'
-                    // budget instead of rebuilding this graph every round.
-                    std::vector<Move> frontier;
-                    if(optimality_options.sls_objective_neighborhoods&&feasible&&!have&&variables.size()<=100&&elapsed()>=60&&round%8==0){
-                        const double until=std::min(timeout,elapsed()+.15);
-                        auto in_budget=[&](){return elapsed()<until;};
-                        frontier=state.frontier_probes(radius,in_budget,24);
-                        for(const auto& probe:frontier){
-                            if(elapsed()>=timeout)break;
-                            auto candidate=state.evaluate(probe,false);
-                            if(!candidate.violations)choose(std::move(candidate));
-                        }
-                    }
-                    // A negative cycle under the old branch choices does
-                    // not rule out a new placement. Search alternative
-                    // linear witnesses, including currently false branches,
-                    // while keeping the requested objective coordinates.
-                    if(optimality_options.sls_objective_neighborhoods&&feasible&&!have&&variables.size()<=100&&elapsed()>=60&&round%8==0){
-                        std::vector<Move> probes;std::set<Move> unique;
-                        for(size_t i=0;i<std::max(frontier.size(),linear_probes.size())&&probes.size()<24;++i){
-                            if(i<frontier.size()&&unique.insert(frontier[i]).second)probes.push_back(frontier[i]);
-                            if(probes.size()<24&&i<linear_probes.size()&&unique.insert(linear_probes[i]).second)probes.push_back(linear_probes[i]);
-                        }
-                        const double until=std::min(timeout,elapsed()+.25);
-                        auto in_budget=[&](){return elapsed()<until;};
-                        for(const auto& probe:probes){
-                            if(!in_budget())break;
-                            auto move=disjunctive_difference_move(solver,state.x,state.lo,state.hi,probe,{},in_budget,64,unsigned(round));
-                            if(move.empty())continue;
-                            auto candidate=state.evaluate(std::move(move),false);
-                            // The linear helper can skip unsupported hard
-                            // clauses; only exact full-formula feasibility
-                            // authorizes choosing its proposed assignment.
-                            if(!candidate.violations)choose(std::move(candidate));
-                            if(have)break;
-                        }
                     }
                     if(elapsed()>=timeout)break;
                     if(have){
@@ -1147,8 +996,6 @@ int run_omt_optimization(ls_solver& solver,const std::string& input,bool initial
         <<",\"slack_repair_proposals\":"<<slack_proposals
         <<",\"slack_repair_selections\":"<<slack_selections
         <<",\"slack_repair_seconds\":"<<slack_seconds
-        <<",\"sls_objective_neighborhoods_enabled\":"<<(optimality_options.sls_objective_neighborhoods?"true":"false")
-        <<",\"sls_objective_neighborhood_evaluations\":"<<objective_neighborhood_evaluations
         <<",\"isolate_exchange_context_enabled\":"<<(optimality_options.isolate_exchange_context?"true":"false")
         <<",\"objective_slice_enabled\":"<<(optimality_options.objective_slice?"true":"false")
         <<",\"objective_slice_budget_seconds\":"<<optimality_options.objective_slice_budget_seconds

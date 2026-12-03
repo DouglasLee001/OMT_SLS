@@ -88,16 +88,8 @@ nia::Assignment applied(nia::Assignment values,const nia::Move& move) {
     return values;
 }
 std::vector<nia::Move> proposals(const nia::State& state,const nia::Move& primary) {
-#ifdef OMT_SLACK_STATE_BASELINE
-    auto fixed=state.defined_variables;
-    for(auto item:primary)fixed.insert(item.first);
-    auto move=nia::difference_branch_move(state.s,state.x,state.lo,state.hi,primary,
-                                         fixed,[](){return true;});
-    return move.empty()?std::vector<nia::Move>{}:std::vector<nia::Move>{move};
-#else
     return nia::omt_slack_repair_moves(state.s,state.x,state.lo,state.hi,primary,
                                       state.defined_variables,[](){return true;});
-#endif
 }
 void gram_state(bool second) {
     nia::ls_solver solver(23,0,true);load(solver,gram_formula(second));nia::State state(solver);
@@ -181,12 +173,10 @@ void compensation_can_cancel_the_objective_improvement() {
     check(snapshot(state)==before,"objective-rejected previews preserve source State and RNG");
 }
 }
-int main(int argc,char** argv) {
+int main() {
     gram_state(false);gram_state(true);
-    if(argc<2||std::string(argv[1])!="--gram-only") {
-        full_formula_rejects_another_broken_hard_clause();
-        compensation_can_cancel_the_objective_improvement();
-    }
+    full_formula_rejects_another_broken_hard_clause();
+    compensation_can_cancel_the_objective_improvement();
     if(failures)return 1;
     std::cout<<"slack repair real State integration checks passed\n";
 }

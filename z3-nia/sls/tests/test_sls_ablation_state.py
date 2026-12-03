@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build/run focused objective-neighborhood and decision-coordinate checks.
+"""Build/run shared definition-projection and decision-coordinate checks.
 
 This uses tiny native fixtures, not experiments or external SMT solver checks.
 """

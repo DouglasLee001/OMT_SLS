@@ -16,7 +16,7 @@ TARGET = nia_ls
 SRCS =   nia_omt_cutset.cpp nia_omt_model_bridge.cpp nia_omt_optimality.cpp nia_omt_unbounded.cpp nia_omt_feasibility.cpp nia_omt_repair.cpp nia_omt_optimize.cpp nia_omt_first.cpp nia_omt_input.cpp nia_build_instance.cpp  nia_initialize.cpp nia_linear_initialize.cpp nia_restart_repair.cpp nia_ls.cpp    nia_print.cpp call.cpp
 SRCS += nia_omt_objective_slice.cpp
 OBJS = $(SRCS:.cpp=.o)
-HEADERS = nia_omt_legacy_arithmetic.h nia_omt_disjunctive.h nia_omt_difference.h nia_omt_feasibility.h nia_omt_neighborhood.h nia_omt_repair.h nia_omt_optimize.h nia_omt_first.h nia_omt_input.h nia_Array.h nia_ls.h call.h nia_linear_initialize.h nia_linearize.h nia_lia_sls.h nia_lia_preprocess.h nia_repair_selection.h
+HEADERS = nia_omt_legacy_arithmetic.h nia_omt_feasibility.h nia_omt_neighborhood.h nia_omt_repair.h nia_omt_optimize.h nia_omt_first.h nia_omt_input.h nia_Array.h nia_ls.h call.h nia_linear_initialize.h nia_linearize.h nia_lia_sls.h nia_lia_preprocess.h nia_repair_selection.h
 
 all: $(TARGET)
 
@@ -155,29 +155,11 @@ test-optimization-neighborhood: $(TARGET)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -o $(SCORING_TEST_DIR)/test-optimization-neighborhood ../tests/test_optimization_neighborhood.cpp $(filter-out call.o,$(OBJS)) $(LDFLAGS) $(LDLIBS)
 	$(SCORING_TEST_DIR)/test-optimization-neighborhood
 
-.PHONY: test-optimization-difference
-test-optimization-difference: $(TARGET)
-	mkdir -p $(SCORING_TEST_DIR)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -o $(SCORING_TEST_DIR)/test-optimization-difference ../tests/test_optimization_difference.cpp $(filter-out call.o,$(OBJS)) $(LDFLAGS) $(LDLIBS)
-	$(SCORING_TEST_DIR)/test-optimization-difference
-
 .PHONY: test-omt-feasibility
 test-omt-feasibility: $(TARGET)
 	mkdir -p $(SCORING_TEST_DIR)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -o $(SCORING_TEST_DIR)/test-omt-feasibility ../tests/test_omt_feasibility.cpp $(filter-out call.o,$(OBJS)) $(LDFLAGS) $(LDLIBS)
 	$(SCORING_TEST_DIR)/test-omt-feasibility
-
-.PHONY: test-optimization-frontier
-test-optimization-frontier: $(TARGET)
-	mkdir -p $(SCORING_TEST_DIR)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -o $(SCORING_TEST_DIR)/test-optimization-frontier ../tests/test_optimization_frontier.cpp $(filter-out call.o nia_omt_optimize.o,$(OBJS)) $(LDFLAGS) $(LDLIBS)
-	$(SCORING_TEST_DIR)/test-optimization-frontier
-
-.PHONY: test-optimization-disjunctive
-test-optimization-disjunctive: $(TARGET)
-	mkdir -p $(SCORING_TEST_DIR)
-	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -o $(SCORING_TEST_DIR)/test-optimization-disjunctive ../tests/test_optimization_disjunctive.cpp $(filter-out call.o,$(OBJS)) $(LDFLAGS) $(LDLIBS)
-	$(SCORING_TEST_DIR)/test-optimization-disjunctive
 
 .PHONY: test-omt-legacy-arithmetic
 test-omt-legacy-arithmetic: $(TARGET)

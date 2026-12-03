@@ -1,4 +1,4 @@
-// Exercise the exact projection switch used by feasible objective candidates.
+// Exercise shared exact definition projection used by repair and restart moves.
 // The optimizer translation unit is included to keep State private to its code.
 #include "../src/nia_omt_optimize.cpp"
 
@@ -42,7 +42,7 @@ nia::Assignment apply(nia::Assignment values, const nia::Move& move) {
     return values;
 }
 
-void projected_objective_candidate() {
+void shared_definition_projection() {
     // z=x*x, 0<=x<=3, 0<=z<=9, minimize z. Variable IDs are preserved by import.
     const std::string fixture =
         "NIA_LS_OMT 1\nSTATUS ready\nSOURCE -\nORIGINAL_OBJECTIVE 7a\n"
@@ -62,25 +62,20 @@ void projected_objective_candidate() {
           "own seed is independently feasible with objective one");
     Snapshot before(state);
 
-    nia::OmtOptimalityOptions full;
-    check(full.sls_objective_neighborhoods,
-          "objective neighborhoods stay enabled in the default variant");
-    const auto projected = state.evaluate({{0, 0}}, full.sls_objective_neighborhoods);
+    const auto projected = state.evaluate({{0, 0}}, true);
     before.unchanged(state);
     const auto projected_values = apply(state.x, projected.move);
     check(projected.cost != UINT64_MAX && projected.violations == 0
           && projected.objective == 0 && projected_values == nia::Assignment({0, 0}),
-          "enabled objective projection jointly updates x and its nonlinear cost alias");
+          "shared projection jointly updates x and its nonlinear cost alias");
     check(nia::validate(solver, projected_values) == 0,
           "projected improving candidate passes independent full-formula validation");
 
-    auto without = full;
-    without.sls_objective_neighborhoods = false;
-    const auto raw = state.evaluate({{0, 0}}, without.sls_objective_neighborhoods);
+    const auto raw = state.evaluate({{0, 0}}, false);
     before.unchanged(state);
     const auto raw_values = apply(state.x, raw.move);
     check(raw_values == nia::Assignment({0, 1}) && raw.move.size() == 1,
-          "disabled objective projection leaves the unrequested alias unchanged");
+          "raw evaluation leaves the unrequested alias unchanged");
     check(raw.violations > 0 && raw.objective == 1,
           "raw candidate is infeasible and cannot advertise a spurious objective improvement");
     bool rejected = false;
@@ -88,12 +83,11 @@ void projected_objective_candidate() {
     catch (const std::runtime_error&) { rejected = true; }
     check(rejected, "full original formula rejects the raw inconsistent model");
 
-    // Projection is a shared primitive. Infeasible repair may still
-    // request it explicitly when feasible objective neighborhoods are disabled.
+    // Initial/infeasible repairs and restarts retain this shared primitive.
     const auto shared = state.evaluate({{0, 0}}, true);
     before.unchanged(state);
     check(shared.violations == 0 && shared.objective == 0,
-          "ablation does not remove the shared exact projection capability");
+          "shared exact projection remains available to repair callers");
     state.apply(projected);
     check(state.unsat.empty() && state.objective == 0
           && nia::validate(solver, state.x) == 0,
@@ -102,6 +96,6 @@ void projected_objective_candidate() {
 }
 
 int main() {
-    projected_objective_candidate();
-    std::cout << "SLS ablation State checks passed\n";
+    shared_definition_projection();
+    std::cout << "shared definition-projection State checks passed\n";
 }
