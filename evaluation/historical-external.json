@@ -1,0 +1,317 @@
+{
+  "schema": "mica-historical-external-reference-audit-v1",
+  "audited_at": "2026-11-24T16:23:42.294757+08:00",
+  "scope": "Descriptive audit of retained reference tables, not a new matched solver comparison.",
+  "valid_table_reanalysis": true,
+  "instances": 6310,
+  "new_solver_executions": 0,
+  "external_stored_records_per_input": 1,
+  "external_independent_repetitions_per_input": null,
+  "same_external_table_reused_across_five_mica_runs": true,
+  "current_mica_repetitions": 5,
+  "states": {
+    "z3": {
+      "A1": 1,
+      "A2": 3073,
+      "B": 2403,
+      "C": 833
+    },
+    "optimathsat": {
+      "A1": 661,
+      "A2": 3085,
+      "B": 1456,
+      "C": 1108
+    },
+    "MICA-OMT": {
+      "A1": 2363.6,
+      "A2": 3624.8,
+      "B": 301.8,
+      "C": 19.8
+    }
+  },
+  "per_seed": [
+    {
+      "seed": 1,
+      "node": "node4",
+      "reference_certified": 5990,
+      "mica_certified": 5995,
+      "states": {
+        "z3": {
+          "A1": 1,
+          "A2": 3073,
+          "B": 2403,
+          "C": 833
+        },
+        "optimathsat": {
+          "A1": 661,
+          "A2": 3085,
+          "B": 1456,
+          "C": 1108
+        },
+        "NIA_LS": {
+          "A1": 2363,
+          "A2": 3632,
+          "B": 298,
+          "C": 17
+        }
+      },
+      "objective_wdl": {
+        "z3": {
+          "win": 3079,
+          "tie": 3226,
+          "loss": 5
+        },
+        "optimathsat": {
+          "win": 2384,
+          "tie": 3919,
+          "loss": 7
+        },
+        "best_competitor": {
+          "win": 2144,
+          "tie": 4155,
+          "loss": 11
+        }
+      },
+      "combined_sha256": "5c7fe73ae8c683f0a8e6095ad67ce827ef6e8cf28756ed551c0e865cbdc30621",
+      "raw_results_sha256": "232d37ab1087782c04aedecbd0e14dc1a98c1519047a186ca2fa710548a4d3a3",
+      "external_reference_sha256": "8de49555e3babbcfacc2697cba81305fbdecfee13c21dfc99a72b199fafcdb8d"
+    },
+    {
+      "seed": 2,
+      "node": "node5",
+      "reference_certified": 5986,
+      "mica_certified": 5987,
+      "states": {
+        "z3": {
+          "A1": 1,
+          "A2": 3073,
+          "B": 2403,
+          "C": 833
+        },
+        "optimathsat": {
+          "A1": 661,
+          "A2": 3085,
+          "B": 1456,
+          "C": 1108
+        },
+        "NIA_LS": {
+          "A1": 2361,
+          "A2": 3626,
+          "B": 307,
+          "C": 16
+        }
+      },
+      "objective_wdl": {
+        "z3": {
+          "win": 3078,
+          "tie": 3225,
+          "loss": 7
+        },
+        "optimathsat": {
+          "win": 2383,
+          "tie": 3916,
+          "loss": 11
+        },
+        "best_competitor": {
+          "win": 2145,
+          "tie": 4149,
+          "loss": 16
+        }
+      },
+      "combined_sha256": "7dc73da52b34edce89d3d084657905218aa6957aef4ff333dc4cc6ce8c5885b6",
+      "raw_results_sha256": "96b6d47b88bd2156d0dca93da6005ad51c8314ad67d70aad2ebb075217ce68d4",
+      "external_reference_sha256": "8de49555e3babbcfacc2697cba81305fbdecfee13c21dfc99a72b199fafcdb8d"
+    },
+    {
+      "seed": 3,
+      "node": "server",
+      "reference_certified": 5983,
+      "mica_certified": 5985,
+      "states": {
+        "z3": {
+          "A1": 1,
+          "A2": 3073,
+          "B": 2403,
+          "C": 833
+        },
+        "optimathsat": {
+          "A1": 661,
+          "A2": 3085,
+          "B": 1456,
+          "C": 1108
+        },
+        "NIA_LS": {
+          "A1": 2367,
+          "A2": 3618,
+          "B": 299,
+          "C": 26
+        }
+      },
+      "objective_wdl": {
+        "z3": {
+          "win": 3071,
+          "tie": 3231,
+          "loss": 8
+        },
+        "optimathsat": {
+          "win": 2373,
+          "tie": 3929,
+          "loss": 8
+        },
+        "best_competitor": {
+          "win": 2136,
+          "tie": 4160,
+          "loss": 14
+        }
+      },
+      "combined_sha256": "55a380103db7cce03f96a202efaaee18bf6d032c6e179c32414d6d75df178c38",
+      "raw_results_sha256": "761472c2207d3c783c9b4d05c296f93d1570917c6a6d0e2454331b5448bb70d7",
+      "external_reference_sha256": "8de49555e3babbcfacc2697cba81305fbdecfee13c21dfc99a72b199fafcdb8d"
+    },
+    {
+      "seed": 4,
+      "node": "node4",
+      "reference_certified": 5981,
+      "mica_certified": 5985,
+      "states": {
+        "z3": {
+          "A1": 1,
+          "A2": 3073,
+          "B": 2403,
+          "C": 833
+        },
+        "optimathsat": {
+          "A1": 661,
+          "A2": 3085,
+          "B": 1456,
+          "C": 1108
+        },
+        "NIA_LS": {
+          "A1": 2363,
+          "A2": 3622,
+          "B": 304,
+          "C": 21
+        }
+      },
+      "objective_wdl": {
+        "z3": {
+          "win": 3075,
+          "tie": 3230,
+          "loss": 5
+        },
+        "optimathsat": {
+          "win": 2381,
+          "tie": 3919,
+          "loss": 10
+        },
+        "best_competitor": {
+          "win": 2142,
+          "tie": 4154,
+          "loss": 14
+        }
+      },
+      "combined_sha256": "be042a2fe9ac6c49801a388c912c70bbcf57d5b4f54db94154e7b55e7af820de",
+      "raw_results_sha256": "6cf75623b5f08ea57214a69c301534df801b08ec337538ed98147899ed9ca3c4",
+      "external_reference_sha256": "8de49555e3babbcfacc2697cba81305fbdecfee13c21dfc99a72b199fafcdb8d"
+    },
+    {
+      "seed": 5,
+      "node": "node5",
+      "reference_certified": 5986,
+      "mica_certified": 5990,
+      "states": {
+        "z3": {
+          "A1": 1,
+          "A2": 3073,
+          "B": 2403,
+          "C": 833
+        },
+        "optimathsat": {
+          "A1": 661,
+          "A2": 3085,
+          "B": 1456,
+          "C": 1108
+        },
+        "NIA_LS": {
+          "A1": 2364,
+          "A2": 3626,
+          "B": 301,
+          "C": 19
+        }
+      },
+      "objective_wdl": {
+        "z3": {
+          "win": 3077,
+          "tie": 3228,
+          "loss": 5
+        },
+        "optimathsat": {
+          "win": 2382,
+          "tie": 3920,
+          "loss": 8
+        },
+        "best_competitor": {
+          "win": 2142,
+          "tie": 4156,
+          "loss": 12
+        }
+      },
+      "combined_sha256": "85550627cf51d05d6c536f91c478f72746b00c8257ac8dc1601ff1f99699a872",
+      "raw_results_sha256": "d0fde66d0ccd90d5342ad2057f4ea2ca987dcc25514c85b1b8c841d1d4c086e9",
+      "external_reference_sha256": "8de49555e3babbcfacc2697cba81305fbdecfee13c21dfc99a72b199fafcdb8d"
+    }
+  ],
+  "primary_report_sha256": "c5fc10d9206a16ce0779cac59a74dbab6bc4e5ce25f1c4f54ad185ef0339e9cd",
+  "helper_sha256": "68b1a7dab110a5e834447f23499c3c915bfb6b51792cf16298b878e37de6a2ef",
+  "certified_optimum_value_contradictions": [],
+  "legacy_scalar_summary_unbounded_rows_marked_worse": {
+    "z3": 10092,
+    "optimathsat": 5271
+  },
+  "scalar_vs_structured_finite_reference_disagreements": {
+    "z3": 10260,
+    "optimathsat": 4390
+  },
+  "reference_disagreement_example": {
+    "filename": "QF_NIA/20170427-VeryMax/CInteger/Stroeder_15__2Nested_true-termination.c__p20185_terminationG_0@2.smt2",
+    "solver": "z3",
+    "scalar_listing_value": "-1860236320033394145832024041004354516480962965155299501196149107195908",
+    "structured_table_value": "-185518941801730354606246237578006444161885809171939990602768651135725076484"
+  },
+  "legacy_scalar_fields_used_for_ranking": false,
+  "time_to_value_and_time_to_proof_example": {
+    "filename": "QF_NIA/20170427-VeryMax/CInteger/Stroeder_15__2Nested_true-termination.c__p20190_terminationG_0@0.smt2",
+    "objective": "0",
+    "time_to_best_seconds": 10.360405,
+    "time_to_proof_seconds": 25.400848,
+    "backend_optimality_seconds": "0.110898154",
+    "note": "The difference includes scheduling, preparation and proof, not pure backend time."
+  },
+  "limitations": [
+    "External solver records are historical, not rerun in the same allocations as MICA.",
+    "The reference table does not bind each historical run to a binary/library identity or original input hash.",
+    "The reference-table timing does not establish a shared time-to-proof definition.",
+    "No speedup, statistical superiority or general external dominance is established by this audit.",
+    "Five MICA repetitions use three nodes; their variation is not a pure isolated estimate of RNG variance."
+  ],
+  "next_main_experiment": {
+    "status": "not_executed",
+    "solvers": [
+      "MICA-OMT",
+      "Z3",
+      "OptiMathSAT"
+    ],
+    "canonical_source_registry_sha256": "ea75d54beae1e1f9163a20a5b258b26cde7c706eb47642791d456349016beff7",
+    "budget_seconds": 1200,
+    "required_identity": "Same input bytes, objective direction, pinned executables and libraries.",
+    "metrics": [
+      "finite-optimality certification",
+      "unbounded certification",
+      "feasible objective quality",
+      "time to best value",
+      "time to completed proof",
+      "infeasibility reports separately"
+    ],
+    "controls": "Matched hardware, concurrency and resources; randomized solver repetitions reported separately from ablations."
+  }
+}

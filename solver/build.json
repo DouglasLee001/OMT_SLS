@@ -1,0 +1,15 @@
+{
+  "schema": "mica-build-v1",
+  "binary": "solver/mica-omt",
+  "binary_sha256": "1a989ab5f8f47f3f315cdf5aa0124326e32ab929c7b11b09428ef4291a036d3f",
+  "native_source_files": 75,
+  "generated_entrypoint_files": 1,
+  "translation_units": 28,
+  "native_source_bytes_match_measurement_implementation": true,
+  "compiler_version": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+  "recipe": "tools/build.py",
+  "recipe_sha256": "c310b961df3297ba8f54dff87af650d493acfc2387e9eedcd0b86c2a1f0b2193",
+  "file_path_normalization": "Compiler maps the project root to a relative path; native algorithm source is unchanged.",
+  "measurement_binary_sha256": "a41824a0923e9e88128e5a859bb1b222b2ca9a321698661767fe129c77c5015e",
+  "performance_measurements_repeated": false
+}

@@ -1,0 +1,15 @@
+\paragraph{五个种子表示重复五次相同输入。}
+随机种子是随机数发生器的初始设置。这里把同一批 6,310 个输入，用种子 1--5 分别运行一次；输入没有分成五份。
+五种配置是另一维度：Reference、MICA-OMT、NoCert、Incumbent、NoReuse。每种配置都重复五次，总计 $5\times5\times6310=157750$ 次执行，独立输入仍为 6,310 个。
+\begin{table}[htbp]\centering\caption{同一批输入的五次内部配对运行}\label{tab:seed-plain}
+\begin{tabular}{llrrr}\toprule
+种子 & 节点 & Reference 认证数 & MICA-OMT 认证数 & 差额 \\ \midrule
+1 & node4 & 5990 & 5995 & +5 \\
+2 & node5 & 5986 & 5987 & +1 \\
+3 & server & 5983 & 5985 & +2 \\
+4 & node4 & 5981 & 5985 & +4 \\
+5 & node5 & 5986 & 5990 & +4 \\
+\midrule 均值 & --- & 5985.2 & 5988.4 & $+3.2$ \\
+\bottomrule\end{tabular}\end{table}
+5988.4 是五次整数计数的平均值；没有小数道题。五次相加多认证 16 次，涉及重复运行，不能直接说新增了 16 个不同输入。
+同一个种子的内部对照在相同节点上配对。五个种子分布在三个节点，观测变化同时包含随机路径、节点与计时条件的影响。

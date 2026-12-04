@@ -1,0 +1,90 @@
+\section{从可行值到最优证明}
+\label{sec:overview}
+
+MICA-OMT（Model-Informed Certificate Algorithm）把搜索和证明组织为同一目标值上的循环。
+本稿固定为 MICA-OMT 1.0.0，使用已经完成实验的默认配置。
+给定量词自由整数硬约束 $F$ 和标量整数目标 $p$，最大化先将目标取负，以下统一讨论最小化。
+找到一个值为 $U$ 的可行解，给出了最优值的上界。
+宣布最优还需要排除所有值小于 $U$ 的解，即排除
+\[
+    Q_U=F\land p\le U-1.
+\]
+因此，核心问题是将搜索找到的 $U$ 转换为原式上的有效下界。
+若能证明 $p\ge U$，并核验一个达到 $U$ 的原式模型，最优性就闭合了。
+
+\paragraph{搜索提供哪些信息。}
+搜索在预处理后的表示上运行，输出当前候选赋值、目标值 $U$ 和观测库 $S$。
+证明交接时，通过模型转换器恢复原式变量并重新验模。
+本文以 $m$ 专指已经通过原式检查的可行模型，要求 $m\models F$ 且 $p(m)=U$。
+观测库还包含边界探针和失败修复点，这些点可以违反 $F$，用于提出非负项的方向和根。
+最终证书中的前提与非负性均须从原式和整数规则重新建立。
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  state/.style={draw,rounded corners=1pt,align=center,text width=7.8cm,minimum height=10mm,font=\small},
+  result/.style={draw,rounded corners=1pt,align=center,text width=2cm,minimum height=14mm,font=\small},
+  link/.style={-{Latex[length=2mm]},thick}]
+  \node[state] (search) {局部搜索：候选赋值、当前值 $U$、观测 $S$};
+  \node[state,below=9mm of search] (cert) {恢复原式模型，构造并核验 $p-U$ 证书\\候选生成 $\to$ 零值约简 $\to$ 精确系数合成};
+  \node[state,below=9mm of cert] (query) {统一区域过程：排除 $Q_U$\\有效放松、完整叶查询与覆盖检查};
+  \node[result,right=9mm of cert] (optimal) {最优\\原式模型有效\\且全局闭合};
+  \draw[link] (search) -- (cert);
+  \draw[link] (cert) -- node[above,font=\scriptsize]{通过} (optimal);
+  \draw[link] (cert) -- node[right,font=\scriptsize]{未闭合} (query);
+  \draw[link] (query.east) -| node[pos=.25,below,font=\scriptsize]{全局 UNSAT} (optimal.south);
+  \draw[link] (query.west) -- ++(-5mm,0) |- (search.west);
+  \node[left=6mm of cert,align=center,text width=1.6cm,font=\scriptsize] {SAT 更优模型\\经核验后回灌};
+  \node[below=3mm of query,align=center,font=\scriptsize] {未决时保留状态并继续搜索或续跑，全部阶段共用总截止时间};
+\end{tikzpicture}
+\caption{有限最优认证的主要循环。合成失败保持未决；全局闭合和原式可行见证共同授权最优结论。}
+\label{fig:flow}
+\end{figure}
+
+\paragraph{三个环节如何接成一个过程。}
+第~\ref{sec:model}~节说明如何在给定候选库内利用 $m$ 删除必为零的证书系数，并求解精确系数系统。
+第~\ref{sec:observations}~节说明候选库如何由原式和整数非负规则构造，以及 $S$ 如何提供方向。
+第~\ref{sec:reuse}~节说明合成与完整问题检查的状态如何在时间片之间保留，以及目标改变时如何判断复用仍有效。
+三者共同服务于当前严格改善义务 $Q_U$。
+其基本代数与线性规划原理的来源见第~\ref{sec:related}~节。
+记证书 $C$ 的有理下界为 $L(C)$；整数目标的闭合条件是 $\lceil L(C)\rceil\ge U$。
+
+\begin{algorithm}[H]
+\caption{MICA-OMT 的搜索与原式认证循环}
+\label{alg:overall}
+\begin{algorithmic}[1]
+\Require 原式 $F$，整数目标 $p$，总截止时间 $D$
+\Ensure 最优模型、无界证据、最好可行模型或未决结果
+\State 保存原文，构造搜索表示，初始化搜索、观测库和证明状态
+\While{$\mathrm{now}<D$}
+  \State 执行一段可行性搜索或目标改善搜索
+  \State 按搜索表示精确检查改善候选，更新最好赋值、当前值及观测库
+  \If{有当前可行值 $U$ 且到达证明交接点}
+    \State $C\gets\bot$；在本次证明预算内恢复并核验原式模型 $m$
+    \State 原式模型有效时，尝试 $C\gets\Call{ModelCertificate}{F,p,m,U,S,D}$
+    \If{原式模型 $m$ 与证书 $C$ 均通过核验，且 $\lceil L(C)\rceil\ge U$}
+      \State \Return 最优模型 $m$ 及证书 $C$
+    \EndIf
+    \State 对 $Q_U$ 继续有效放松和完整整数区域划分
+    \If{得到原式更优模型} \State 精确接纳并更新 $U$ \EndIf
+    \If{全部区域关闭且当前模型通过原式核验} \State \Return 最优模型 \EndIf
+  \EndIf
+  \If{得到已核验无界射线} \State \Return 无界证据 \EndIf
+\EndWhile
+\State \Return 最好可行模型及其认证状态
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{证书未闭合后发生什么。}
+统一区域过程继续维护当前严格界、有效后果和未决区域。
+有效放松的 UNSAT、完整叶查询的 UNSAT，或覆盖父区域的子区域全部关闭，都可消除对应区域。
+SAT 给出更优候选，经精确接纳后回灌搜索；未知或超时保留未决状态。
+每次 $U$ 改善，都更新严格查询并重新判断旧证明事实的适用性。
+一般原式超出多项式证书片段时，仍进入完整问题检查。
+最优结论始终要求原式可行见证；原式恢复失败时，即使内部证明结束也不能据此发布有限最优。
+无界认证沿用 Reference 的精确整数射线路径。
+
+实现保留不可变原文，首次交接按需恢复转换器，检查重建编码与搜索输入的逐字节身份，并把准备成本计入证明预算。
+基础搜索、SAT 模型回灌与初始可行性后备沿用 Reference。
+有限最优认证采用统一入口，旧 5 秒 SMT 预试和 BV120 独立分支不参与该路径。
+原式上的 Z3 叶查询通过公开 API 接入。

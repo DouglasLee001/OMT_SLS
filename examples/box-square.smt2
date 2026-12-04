@@ -1,0 +1,8 @@
+(set-logic QF_NIA)
+(declare-const x Int)
+(declare-const cost Int)
+(assert (>= x (- 3)))
+(assert (<= x 3))
+(assert (= cost (* (- x 2) (- x 2))))
+(minimize cost)
+(check-sat)

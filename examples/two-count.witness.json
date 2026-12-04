@@ -1,0 +1,18 @@
+{
+  "schema": "omt-complete-source-witness-v1",
+  "recorded_original_U": "-840",
+  "assignment": {
+    "cost": {
+      "sort": "Int",
+      "value": "-840"
+    },
+    "x": {
+      "sort": "Int",
+      "value": "8"
+    },
+    "y": {
+      "sort": "Int",
+      "value": "7"
+    }
+  }
+}

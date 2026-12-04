@@ -1,0 +1,117 @@
+\section{相关工作与贡献范围}
+\label{sec:related}
+
+Generalized OMT 给出统一优化演算，可容纳多种严格改善策略和分支关闭规则~\cite{gomt}。
+本文在该类组织方式下实现具体的源式证书构造与交接机制。
+非线性 OMT 的增量线性化已经用于 OptiMathSAT~\cite{frocos}。
+局部搜索赋值指导 NIA 推理也已在 MCSat 中研究~\cite{mcsat}。
+2026 年的增量线性化工作在 Z3 的 QF\_LIA 后端上，用整数单位区间的割细化高次幂和混合乘积~\cite{incremental2026}。
+本方法重点考察搜索赋值及其观测如何构造原式最优性证书。
+SE-Sync 通过特定几何问题的半定松弛与事后检查提供可认证最优结果~\cite{sesync}，
+说明搜索与最优认证的结合已有研究基础。
+MIQCR-FR 进一步研究等式约束二元二次问题在面约简后的对偶恢复与精确凸重构~\cite{miqcrfr}。
+本文需要说明的具体差异是整数模型条件、低次候选语言及原式恒等式合成；
+这些文献不能直接作为性能可比的统一任务，但必须用于界定新颖性。
+
+多项式零点可以限制 SOS 的可行矩阵面~\cite{facial}。
+Handelman 研究了紧多面体上严格正多项式的非负前提乘积表示~\cite{handelman}。
+精确有理证书生成及面向证明助手的重放已有退化情形研究~\cite{exactwitness}。
+受限 LP/SOCP 和平方基更新已有列生成研究~\cite{columns}，整数仿射相邻积亦已有整数二次割研究~\cite{integercuts}。
+命题~\ref{prop:face}~及仿射后果使用这些标准代数原则。
+有限集上非负一元多项式的极射线已有刻画~\cite{dukes}，与循环多胞形的 Gale 偶性条件相关~\cite{gale}。
+命题~\ref{prop:two-count}~是这一经典结构在双计数三次片段上的三项证书推论，并给出与原式候选语言的对应。
+2026 年预印本给出了固定维有界整数三次规划的精确多项式时间算法，使用格点反射覆盖~\cite{cubic2026}。
+本文的片段命题只分析所用证书语言，实际合成遵守明确的容量和时间限制。
+本文的方法贡献落在模型条件、受限候选构造、源坐标恒等式恢复与连续搜索的组合算法，并通过逐项消融衡量成本和覆盖。
+
+当前 Gram 路径支持全局守卫为空的标量整数多项式片段，次数至多为三。
+更一般的 Boolean 原式继续由统一区域过程处理。
+独立核验覆盖导出的多项式证书及对应原式模型，其他区域关闭路径依赖所调用求解器的正确性。
+最终可发表的结论应据每项消融及题族覆盖界定。
+
+\begin{thebibliography}{14}
+\bibitem{sesync}
+David M. Rosen, Luca Carlone, Afonso S. Bandeira, John J. Leonard.
+SE-Sync: A Certifiably Correct Algorithm for Synchronization over the Special Euclidean Group.
+arXiv:1612.07386v2, 2017.
+\url{https://arxiv.org/abs/1612.07386}.
+
+\bibitem{miqcrfr}
+Hao Hu, Mingming Xu.
+Exact Convex Reformulations of Binary Quadratic Programs from Facially Reduced Semidefinite Relaxations.
+arXiv:2610.11154, 2026.
+\url{https://arxiv.org/abs/2610.11154}.
+
+\bibitem{gomt}
+Nestan Tsiskaridze, Clark Barrett, Cesare Tinelli.
+Generalized Optimization Modulo Theories.
+IJCAR, 2024.
+\url{https://theory.stanford.edu/~barrett/pubs/TBT24.pdf}.
+
+\bibitem{frocos}
+Filippo Bigarella et al.
+Optimization Modulo Non-Linear Arithmetic via Incremental Linearization.
+FroCoS, 2021.
+\url{https://ahmed-irfan.github.io/papers/frocos21.pdf}.
+
+\bibitem{mcsat}
+Enrico Lipparini, Thomas Hader, Ahmed Irfan, St\'ephane Graham-Lengrand.
+Boosting MCSat Modulo Nonlinear Integer Arithmetic via Local Search.
+CADE, 2025.
+\url{https://ahmed-irfan.github.io/papers/cade25.pdf}.
+
+\bibitem{incremental2026}
+Marek Dan\v{c}o, Karel Chvalovsk\'y, Mikol\'a\v{s} Janota.
+Revisiting Incremental Linearization for Nonlinear Integer Arithmetic.
+arXiv:2608.04835, EPIA preprint, 2026.
+\url{https://arxiv.org/abs/2608.04835}.
+
+\bibitem{cubic2026}
+Cinar Ari, Robert Hildebrand.
+Hidden Convexity via Symmetric Displacement Covers: Mixed-Integer Quadratic Programming and Integer Cubic Programming in Fixed Dimension.
+arXiv:2609.18266v2, 2026.
+\url{https://arxiv.org/abs/2609.18266v2}.
+
+\bibitem{facial}
+Santiago Laplagne.
+Facial reduction for exact polynomial sum of squares decompositions.
+arXiv:1810.04215, 2018.
+\url{https://arxiv.org/abs/1810.04215}.
+
+\bibitem{columns}
+Amir Ali Ahmadi, Sanjeeb Dash, Georgina Hall.
+Optimization over Structured Subsets of Positive Semidefinite Matrices via Column Generation.
+Discrete Optimization, 2017.
+\url{https://optimization-online.org/wp-content/uploads/2015/12/5252.pdf}.
+
+\bibitem{integercuts}
+Jaehyun Park, Stephen Boyd.
+Concave Quadratic Cuts for Mixed-Integer Quadratic Problems.
+Working draft, 2015, revised 2016.
+\url{https://web.stanford.edu/~boyd/papers/pdf/int_quad_cuts.pdf}.
+
+\bibitem{handelman}
+David Handelman.
+Representing polynomials by positive linear functions on compact convex polyhedra.
+Pacific Journal of Mathematics, 132(1), 35--62, 1988.
+\url{https://msp.org/pjm/1988/132-1/pjm-v132-n1-p04-s.pdf}.
+
+\bibitem{exactwitness}
+David Monniaux, Pierre Corbineau.
+On the Generation of Positivstellensatz Witnesses in Degenerate Cases.
+ITP, 2011.
+\url{https://www-verimag.imag.fr/~monniaux/biblio/Monniaux_Corbineau_ITP11.pdf}.
+
+\bibitem{dukes}
+Peter Dukes.
+Convex Cone Conditions on the Structure of Designs.
+PhD thesis, California Institute of Technology, 2003. Theorem~2.6.
+\url{https://thesis.caltech.edu/2876/}.
+
+\bibitem{gale}
+David Gale.
+Neighborly and cyclic polytopes.
+In Convexity, Proceedings of Symposia in Pure Mathematics, volume~7, pages 225--232.
+American Mathematical Society, 1963.
+\url{https://doi.org/10.1090/pspum/007/0152944}.
+\end{thebibliography}

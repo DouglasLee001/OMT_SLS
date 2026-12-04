@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+bundle_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+exec "${MICA_CXX:-g++}" -I"$bundle_dir/sdk/gmp/include" -L"$bundle_dir/sdk/gmp/lib" "$@"

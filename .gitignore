@@ -1,4 +1,8 @@
-# Keep only the original and new result collections under version control.
-/result/*
-!/result/original/
-!/result/new/
+__pycache__/
+*.py[cod]
+*.o
+*.log
+build/
+build-*/
+paper/build/
+.venv/

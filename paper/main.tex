@@ -1,0 +1,58 @@
+% Chinese method and evidence document for MICA-OMT.
+\documentclass[a4paper,UKenglish,cleveref,autoref,thm-restate]{lipics-v2021}
+
+\usepackage[UTF8,scheme=plain,fontset=fandol]{ctex}
+\usepackage{booktabs}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{placeins}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\graphicspath{{template/}}
+\bibliographystyle{plainurl}
+
+\floatname{algorithm}{算法}
+\algrenewcommand{\algorithmicrequire}{\textbf{输入}}
+\algrenewcommand{\algorithmicensure}{\textbf{输出}}
+\renewcommand{\proofname}{证明}
+
+\title{MICA-OMT：模型引导的非线性整数最优性认证}
+\subtitle{算法详解、创新性评析与实验证据范围}
+\titlerunning{MICA-OMT：模型引导的最优性认证}
+% No author identities, affiliations, funding, or acceptance metadata are assumed.
+\author{方法工作稿}{内部研究讨论，非投稿版本}{}{}{}
+\authorrunning{MICA-OMT 方法工作稿}
+\Copyright{作者信息尚未设置}
+\ccsdesc[500]{Theory of computation~Logic and verification}
+\keywords{非线性整数优化, 局部搜索, 多项式证书, 精确算术, SMT}
+\category{算法解释与实验证据稿；求解器冻结为 MICA-OMT 1.0.0}
+\hideLIPIcs
+\nolinenumbers
+\setcounter{secnumdepth}{1}
+\raggedbottom
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+MICA-OMT 将搜索发现可行值与证明该值最优组织为同一求解循环。本稿先以一个可手算的整数优化问题逐步解释：局部搜索怎样给出 $U$，模型与观测怎样约简证书候选，精确 LP 怎样求证书系数，以及原式核验和完整严格改善查询怎样授权最优结论。随后给出正式定义、有限格点结构的适用推论、状态复用条件和冻结实现限制。实验解释区分三件事：同一批输入上的随机重复、内部版本与组件消融、整个系统与外部求解器的比较。已有内部五次运行的认证均值从 Reference 的 5985.2 提高到 MICA-OMT 的 5988.4，但目标比较为 128 胜、157 负，未通过预定联合保效门槛。项目保留的 Z3 与 OptiMathSAT 历史参考另作描述性审计，尚不能替代同条件对外主实验。求解器保持冻结为 MICA-OMT 1.0.0；本次扩展讲解及证据说明，不改变求解算法或原始实验结果。
+\end{abstract}
+
+\input{sections/tutorial}
+\FloatBarrier
+\input{sections/innovation}
+\FloatBarrier
+\input{sections/overview}
+\FloatBarrier
+\input{sections/model_certificate}
+\FloatBarrier
+\input{sections/observation_basis}
+\FloatBarrier
+\input{sections/state_reuse}
+\FloatBarrier
+\input{sections/experiments}
+\FloatBarrier
+\input{sections/related_work}
+
+\end{document}

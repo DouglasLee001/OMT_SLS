@@ -1,0 +1,236 @@
+{
+  "schema": "omt-polynomial-bound-certificate-v2",
+  "source_degree_limit": 3,
+  "rule": "polynomial_bound",
+  "source_assertions": [
+    "(>= x 0)",
+    "(>= y 0)",
+    "(= (+ x y) 15)",
+    "(= cost (- (* x y (+ x y))))"
+  ],
+  "objective": "cost",
+  "direction": "min",
+  "guard": [],
+  "normalized_lower_bound": "-840",
+  "integer_lower_bound": "-840",
+  "premises": [
+    {
+      "expression": "(>= x 0)",
+      "relation": "ge",
+      "polynomial": [
+        {
+          "monomial": [
+            "x"
+          ],
+          "coefficient": "1"
+        }
+      ],
+      "provenance": {
+        "kind": "source_common",
+        "index": 0
+      }
+    },
+    {
+      "expression": "(>= y 0)",
+      "relation": "ge",
+      "polynomial": [
+        {
+          "monomial": [
+            "y"
+          ],
+          "coefficient": "1"
+        }
+      ],
+      "provenance": {
+        "kind": "source_common",
+        "index": 1
+      }
+    },
+    {
+      "expression": "(= (+ x y) 15)",
+      "relation": "eq",
+      "polynomial": [
+        {
+          "monomial": [],
+          "coefficient": "-15"
+        },
+        {
+          "monomial": [
+            "x"
+          ],
+          "coefficient": "1"
+        },
+        {
+          "monomial": [
+            "y"
+          ],
+          "coefficient": "1"
+        }
+      ],
+      "provenance": {
+        "kind": "source_common",
+        "index": 2
+      }
+    },
+    {
+      "expression": "(= cost (- (* x y (+ x y))))",
+      "relation": "eq",
+      "polynomial": [
+        {
+          "monomial": [
+            "cost"
+          ],
+          "coefficient": "1"
+        },
+        {
+          "monomial": [
+            "x",
+            "x",
+            "y"
+          ],
+          "coefficient": "1"
+        },
+        {
+          "monomial": [
+            "x",
+            "y",
+            "y"
+          ],
+          "coefficient": "1"
+        }
+      ],
+      "provenance": {
+        "kind": "source_common",
+        "index": 3
+      }
+    }
+  ],
+  "terms": [
+    {
+      "coefficient": "15",
+      "kind": "integer_adjacent",
+      "polynomial": [
+        {
+          "monomial": [],
+          "coefficient": "56"
+        },
+        {
+          "monomial": [
+            "x"
+          ],
+          "coefficient": "-15"
+        },
+        {
+          "monomial": [
+            "x",
+            "x"
+          ],
+          "coefficient": "1"
+        }
+      ],
+      "form": [
+        {
+          "monomial": [
+            "x"
+          ],
+          "coefficient": "1"
+        }
+      ],
+      "k": "7"
+    },
+    {
+      "coefficient": "-15",
+      "kind": "equality_multiple",
+      "polynomial": [
+        {
+          "monomial": [
+            "x"
+          ],
+          "coefficient": "-15"
+        },
+        {
+          "monomial": [
+            "x",
+            "x"
+          ],
+          "coefficient": "1"
+        },
+        {
+          "monomial": [
+            "x",
+            "y"
+          ],
+          "coefficient": "1"
+        }
+      ],
+      "premise": 2,
+      "multiplier": [
+        "x"
+      ]
+    },
+    {
+      "coefficient": "-1",
+      "kind": "equality_multiple",
+      "polynomial": [
+        {
+          "monomial": [
+            "x",
+            "x",
+            "y"
+          ],
+          "coefficient": "1"
+        },
+        {
+          "monomial": [
+            "x",
+            "y"
+          ],
+          "coefficient": "-15"
+        },
+        {
+          "monomial": [
+            "x",
+            "y",
+            "y"
+          ],
+          "coefficient": "1"
+        }
+      ],
+      "premise": 2,
+      "multiplier": [
+        "x",
+        "y"
+      ]
+    },
+    {
+      "coefficient": "1",
+      "kind": "equality_multiple",
+      "polynomial": [
+        {
+          "monomial": [
+            "cost"
+          ],
+          "coefficient": "1"
+        },
+        {
+          "monomial": [
+            "x",
+            "x",
+            "y"
+          ],
+          "coefficient": "1"
+        },
+        {
+          "monomial": [
+            "x",
+            "y",
+            "y"
+          ],
+          "coefficient": "1"
+        }
+      ],
+      "premise": 3,
+      "multiplier": []
+    }
+  ]
+}

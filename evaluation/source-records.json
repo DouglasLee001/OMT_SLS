@@ -1,0 +1,307 @@
+{
+  "schema": "mica-evaluation-export-v1",
+  "records": 157750,
+  "measurements_unchanged": true,
+  "source_records": [
+    {
+      "configuration": "reference",
+      "seed": 1,
+      "states": {
+        "A1": 2361,
+        "A2": 3629,
+        "B": 299,
+        "C": 21
+      },
+      "raw_results_sha256": "805541c240393c38bd07779ddd9246906c2f6d0247872684f84c8dd768a8be0c",
+      "canonical_results_sha256": "67674e81ecc370ba911d72438ddcc32d1f53023cf89876a79b85bc01f50585b2"
+    },
+    {
+      "configuration": "mica",
+      "seed": 1,
+      "states": {
+        "A1": 2363,
+        "A2": 3632,
+        "B": 298,
+        "C": 17
+      },
+      "raw_results_sha256": "232d37ab1087782c04aedecbd0e14dc1a98c1519047a186ca2fa710548a4d3a3",
+      "canonical_results_sha256": "5c7fe73ae8c683f0a8e6095ad67ce827ef6e8cf28756ed551c0e865cbdc30621"
+    },
+    {
+      "configuration": "no-certificate",
+      "seed": 1,
+      "states": {
+        "A1": 2359,
+        "A2": 3615,
+        "B": 315,
+        "C": 21
+      },
+      "raw_results_sha256": "51995f6ef8f60856dd7300a01ef20a4b0afe4760bc0a0850afdccec553a34b9a",
+      "canonical_results_sha256": "b97daada560e85a5f067d145d341ebe95a046790e276879edadea78c1b672069"
+    },
+    {
+      "configuration": "incumbent",
+      "seed": 1,
+      "states": {
+        "A1": 2364,
+        "A2": 3626,
+        "B": 302,
+        "C": 18
+      },
+      "raw_results_sha256": "b04b74959f1ed678d1843f7caadee30f4ff71e53412d0b16a7229252820719ef",
+      "canonical_results_sha256": "37e5f860f32ee72f91caa931a8f2b66ad1a23efdcbd6284b688edc9d97fbfca9"
+    },
+    {
+      "configuration": "no-reuse",
+      "seed": 1,
+      "states": {
+        "A1": 2360,
+        "A2": 3625,
+        "B": 307,
+        "C": 18
+      },
+      "raw_results_sha256": "167796a729f36953fca275f12ec758a08d17946aaefb2cb44f15114c66ad4123",
+      "canonical_results_sha256": "a914678b128d832aeb1961ae67a19851c9143b13365e6f8e3497135cef98c0a9"
+    },
+    {
+      "configuration": "reference",
+      "seed": 2,
+      "states": {
+        "A1": 2360,
+        "A2": 3626,
+        "B": 306,
+        "C": 18
+      },
+      "raw_results_sha256": "465b792739f6ff1654aef6bcd3e93295891e6a9a0b9989afe062ec0e7a838ba9",
+      "canonical_results_sha256": "1f14e6ffed6d12d14f9994fc7c8e46bcca43097c6620ef27c929588c9862713d"
+    },
+    {
+      "configuration": "mica",
+      "seed": 2,
+      "states": {
+        "A1": 2361,
+        "A2": 3626,
+        "B": 307,
+        "C": 16
+      },
+      "raw_results_sha256": "96b6d47b88bd2156d0dca93da6005ad51c8314ad67d70aad2ebb075217ce68d4",
+      "canonical_results_sha256": "7dc73da52b34edce89d3d084657905218aa6957aef4ff333dc4cc6ce8c5885b6"
+    },
+    {
+      "configuration": "no-certificate",
+      "seed": 2,
+      "states": {
+        "A1": 2362,
+        "A2": 3614,
+        "B": 318,
+        "C": 16
+      },
+      "raw_results_sha256": "07c6a413a3575e59c4972546f18c01109bd287ef3c1f3ebddc4f08c082e30969",
+      "canonical_results_sha256": "fbb67e44d452f6bd51fec9e20eeb3de5401895adfbfdffa877e50c1874e72b9a"
+    },
+    {
+      "configuration": "incumbent",
+      "seed": 2,
+      "states": {
+        "A1": 2364,
+        "A2": 3628,
+        "B": 302,
+        "C": 16
+      },
+      "raw_results_sha256": "71a1372ce45985c87f845611b29ca40589526f74acf55260df5cac8b6f5a8af8",
+      "canonical_results_sha256": "2ada9de7f5f94cf994dd4da26a6f87fc4a362986b9d150ab0874283b6c706233"
+    },
+    {
+      "configuration": "no-reuse",
+      "seed": 2,
+      "states": {
+        "A1": 2363,
+        "A2": 3626,
+        "B": 305,
+        "C": 16
+      },
+      "raw_results_sha256": "5e8129421cc82a23996332c823e16d8f808b1df34bc699d9e751a013894f2d01",
+      "canonical_results_sha256": "7312915d8c18bd4c10d6a52301cfd4b71f33b75125ea267952fee4a3449a977c"
+    },
+    {
+      "configuration": "reference",
+      "seed": 3,
+      "states": {
+        "A1": 2368,
+        "A2": 3615,
+        "B": 301,
+        "C": 26
+      },
+      "raw_results_sha256": "67e9d09a30faba92bcd338da59b9a7a0b0c87d53acaaba321e2a14f008bae5f1",
+      "canonical_results_sha256": "48a4f0c1a2360f7816fb06503d051b631f4cc7a64980cc973b1586c9f3970788"
+    },
+    {
+      "configuration": "mica",
+      "seed": 3,
+      "states": {
+        "A1": 2367,
+        "A2": 3618,
+        "B": 299,
+        "C": 26
+      },
+      "raw_results_sha256": "761472c2207d3c783c9b4d05c296f93d1570917c6a6d0e2454331b5448bb70d7",
+      "canonical_results_sha256": "55a380103db7cce03f96a202efaaee18bf6d032c6e179c32414d6d75df178c38"
+    },
+    {
+      "configuration": "no-certificate",
+      "seed": 3,
+      "states": {
+        "A1": 2366,
+        "A2": 3605,
+        "B": 311,
+        "C": 28
+      },
+      "raw_results_sha256": "f7eb13c7d69f3df927a3b39be55e746771284f602954052f5dc1dcfd89d45a11",
+      "canonical_results_sha256": "d600cdd78f815a4fcb663213cf1515a3f4dad8f33e51c78cbdbcd55aafec0e0e"
+    },
+    {
+      "configuration": "incumbent",
+      "seed": 3,
+      "states": {
+        "A1": 2367,
+        "A2": 3616,
+        "B": 301,
+        "C": 26
+      },
+      "raw_results_sha256": "beaa737c051f4d6c154245dcb4fef26b18020513e39d599f5676760344671317",
+      "canonical_results_sha256": "64ae2b15150d91a7f98a6c2dfeb2238120c1c16a60fa6bf8703ef686dead18b7"
+    },
+    {
+      "configuration": "no-reuse",
+      "seed": 3,
+      "states": {
+        "A1": 2366,
+        "A2": 3615,
+        "B": 302,
+        "C": 27
+      },
+      "raw_results_sha256": "9862f6255eec1eb972fc1fcd038b1ad7087ad5b33a4dbc348e3b4cf84b1bb6bf",
+      "canonical_results_sha256": "92b6e428d5e69d8c7697ffd792a6915b0439bcdb00aa067426d52cec6cae226a"
+    },
+    {
+      "configuration": "reference",
+      "seed": 4,
+      "states": {
+        "A1": 2364,
+        "A2": 3617,
+        "B": 308,
+        "C": 21
+      },
+      "raw_results_sha256": "0100b23358b0db6dd026ac58b6c93c2f2af0f66efc397fad225cf2fc0eac806e",
+      "canonical_results_sha256": "875aa79e0097660b7bbece7c409a68991a26bf73894d30d1db2ee3157b927219"
+    },
+    {
+      "configuration": "mica",
+      "seed": 4,
+      "states": {
+        "A1": 2363,
+        "A2": 3622,
+        "B": 304,
+        "C": 21
+      },
+      "raw_results_sha256": "6cf75623b5f08ea57214a69c301534df801b08ec337538ed98147899ed9ca3c4",
+      "canonical_results_sha256": "be042a2fe9ac6c49801a388c912c70bbcf57d5b4f54db94154e7b55e7af820de"
+    },
+    {
+      "configuration": "no-certificate",
+      "seed": 4,
+      "states": {
+        "A1": 2363,
+        "A2": 3615,
+        "B": 311,
+        "C": 21
+      },
+      "raw_results_sha256": "01491a1f0d97d5947857d33247dd96cefe3133e95007041940346ce0f65d6b65",
+      "canonical_results_sha256": "0f834b05adc86378008876cd788328095af9725cd2a815cc64dc2341e3722c77"
+    },
+    {
+      "configuration": "incumbent",
+      "seed": 4,
+      "states": {
+        "A1": 2361,
+        "A2": 3618,
+        "B": 309,
+        "C": 22
+      },
+      "raw_results_sha256": "97e6e56202765722bf405d5013812f619894bc00501feb4bba6b41878a6ecd16",
+      "canonical_results_sha256": "574c4c086b1b9a57584685647f5f4b1bebaeb187e06ca1810619f0fda84bd4b8"
+    },
+    {
+      "configuration": "no-reuse",
+      "seed": 4,
+      "states": {
+        "A1": 2359,
+        "A2": 3620,
+        "B": 308,
+        "C": 23
+      },
+      "raw_results_sha256": "7c6f86bc701aef38fca54307feb90bb6e06bb45e6b98104be980527f5b17e644",
+      "canonical_results_sha256": "61bb2b9adcb100e59b8c337b5b9f6146519072073a85ff44b4cd0928a2a96d03"
+    },
+    {
+      "configuration": "reference",
+      "seed": 5,
+      "states": {
+        "A1": 2362,
+        "A2": 3624,
+        "B": 306,
+        "C": 18
+      },
+      "raw_results_sha256": "09703d0e175647f53c65bf7cbf01566f2105e8bfeeb2acdcdcbd7d45301febec",
+      "canonical_results_sha256": "a4a3b76c385720986ca1c45bd2c30731ea6133a999feebde1a9a805039d13c52"
+    },
+    {
+      "configuration": "mica",
+      "seed": 5,
+      "states": {
+        "A1": 2364,
+        "A2": 3626,
+        "B": 301,
+        "C": 19
+      },
+      "raw_results_sha256": "d0fde66d0ccd90d5342ad2057f4ea2ca987dcc25514c85b1b8c841d1d4c086e9",
+      "canonical_results_sha256": "85550627cf51d05d6c536f91c478f72746b00c8257ac8dc1601ff1f99699a872"
+    },
+    {
+      "configuration": "no-certificate",
+      "seed": 5,
+      "states": {
+        "A1": 2363,
+        "A2": 3612,
+        "B": 317,
+        "C": 18
+      },
+      "raw_results_sha256": "467c0fc851daa09075c49596b99282ed6a57bc8299732a0c70f33bd35e183cc7",
+      "canonical_results_sha256": "b8de49f7cd573fa8ec7c03ca12ff8bdb823837046e44829e5c300dce55f816be"
+    },
+    {
+      "configuration": "incumbent",
+      "seed": 5,
+      "states": {
+        "A1": 2359,
+        "A2": 3624,
+        "B": 306,
+        "C": 21
+      },
+      "raw_results_sha256": "2ed4d6415da53687f6e52aaa5056f72bf8185e458892a00ff14f060406ffaa93",
+      "canonical_results_sha256": "4c8d20324eead48f07add6021d05098f4e7baa458f597eab137ebc3b8c734ab7"
+    },
+    {
+      "configuration": "no-reuse",
+      "seed": 5,
+      "states": {
+        "A1": 2362,
+        "A2": 3624,
+        "B": 302,
+        "C": 22
+      },
+      "raw_results_sha256": "70063e36bdfb6c4d4d55a2790cb606a8dbd63b1db8154bd1ae98ecf701108fee",
+      "canonical_results_sha256": "9bbdf9cc96db2462262e36f465f094040c98d60ced7ee7f3e12b6f62232f83f8"
+    }
+  ]
+}

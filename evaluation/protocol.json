@@ -1,0 +1,139 @@
+{
+  "schema": "mica-evaluation-protocol-v1",
+  "inputs": 6310,
+  "original_inputs": 5744,
+  "supplemental_inputs": 566,
+  "seeds": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "timeout_seconds": 1200,
+  "nodes": [
+    "node4",
+    "node5",
+    "server"
+  ],
+  "workers": 96,
+  "memory_mb": 110000,
+  "node_seeds": {
+    "node4": [
+      1,
+      4
+    ],
+    "node5": [
+      2,
+      5
+    ],
+    "server": [
+      3
+    ]
+  },
+  "configurations": {
+    "reference": {
+      "archived_runner_flags": [
+        "--search-guided-proof",
+        "--proof-certificate=structural",
+        "--proof-certificate-backend=gram",
+        "--proof-feedback=off",
+        "--no-proof-trace-output"
+      ]
+    },
+    "mica": {
+      "archived_runner_flags": [
+        "--search-guided-proof",
+        "--proof-certificate=structural",
+        "--proof-certificate-backend=gram",
+        "--proof-feedback=off",
+        "--no-proof-trace-output"
+      ]
+    },
+    "no-certificate": {
+      "archived_runner_flags": [
+        "--search-guided-proof",
+        "--no-proof-trace-output"
+      ]
+    },
+    "incumbent": {
+      "archived_runner_flags": [
+        "--search-guided-proof",
+        "--proof-certificate=structural",
+        "--proof-certificate-backend=gram",
+        "--proof-feedback=off",
+        "--no-proof-trace-output",
+        "--proof-observation-scope=incumbent"
+      ]
+    },
+    "no-reuse": {
+      "archived_runner_flags": [
+        "--search-guided-proof",
+        "--proof-certificate=structural",
+        "--proof-certificate-backend=gram",
+        "--proof-feedback=off",
+        "--no-proof-trace-output",
+        "--proof-certificate-reuse=off"
+      ]
+    }
+  },
+  "seed_orders": {
+    "1": [
+      "reference",
+      "mica",
+      "no-certificate",
+      "incumbent",
+      "no-reuse"
+    ],
+    "2": [
+      "mica",
+      "no-certificate",
+      "incumbent",
+      "no-reuse",
+      "reference"
+    ],
+    "3": [
+      "no-certificate",
+      "incumbent",
+      "no-reuse",
+      "reference",
+      "mica"
+    ],
+    "4": [
+      "incumbent",
+      "no-reuse",
+      "reference",
+      "mica",
+      "no-certificate"
+    ],
+    "5": [
+      "no-reuse",
+      "reference",
+      "mica",
+      "no-certificate",
+      "incumbent"
+    ]
+  },
+  "default_arguments": [
+    "--mode=optimal",
+    "--timeout=1200",
+    "--large-target=1000000",
+    "--unbounded-threshold=1000000",
+    "--optimality-stall=10",
+    "--optimality-timeout=30",
+    "--optimality-resume",
+    "--optimality-burst",
+    "--optimality-balanced",
+    "--initial-z3-after=300",
+    "--initial-z3-timeout=120",
+    "--search-guided-proof",
+    "--proof-certificate=structural",
+    "--proof-certificate-backend=gram",
+    "--proof-feedback=off"
+  ],
+  "timing": "One exclusive allocation per node. Five arms execute sequentially in a rotated order in each seed. Five seeds share three nodes as fixed above. Compilation, preparation and final audit are outside per-instance times; import, search, source projection, proof generation and native verification are inside.",
+  "acceptance": "MICA-OMT versus Reference: cumulative certified and feasible counts do not decrease; objective wins are at least losses; independent certificate checks pass.",
+  "source_protocol_sha256": "30ff69eb31b10c98a027d79b3862f73eb125187e30115b62c40d5213467cd54a",
+  "source_input_registry_sha256": "ea75d54beae1e1f9163a20a5b258b26cde7c706eb47642791d456349016beff7",
+  "external_main_experiment_completed": false
+}

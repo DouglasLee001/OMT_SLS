@@ -1,0 +1,48 @@
+\paragraph{五种子全量结果。}
+\begin{table}[htbp]\centering
+\caption{五种子求解状态的算术均值}\label{tab:states}
+\begin{tabular}{lrrrrr}
+\toprule
+配置 & A1 无界 & A2 有限最优 & B 有解未证 & C 无模型 & 认证合计 \\
+\midrule
+Reference & 2363.0 & 3622.2 & 304.0 & 20.8 & 5985.2 \\
+MICA-OMT & 2363.6 & 3624.8 & 301.8 & 19.8 & 5988.4 \\
+NoCert & 2362.6 & 3612.2 & 314.4 & 20.8 & 5974.8 \\
+Incumbent & 2363.0 & 3622.4 & 304.0 & 20.6 & 5985.4 \\
+NoReuse & 2362.0 & 3622.0 & 304.8 & 21.2 & 5984.0 \\
+\bottomrule\end{tabular}\end{table}
+表~\ref{tab:full}~每行覆盖 $6310\times5=31550$ 次运行，均值按五个种子计算。
+目标胜平负为该行配置相对 MICA-OMT 的汇总。
+\begin{table}[htbp]\centering
+\caption{正常入口的稳定性与消融}\label{tab:full}
+\small\begin{tabular}{lrrrrr}
+\toprule
+配置 & 认证均值 & 可行覆盖均值 & PAR2 秒 & 目标胜/平/负 & Gram 份数 \\
+\midrule
+Reference & 5985.2 & 6289.2 & 153.245 & 157/31265/128 & 336 \\
+MICA-OMT & 5988.4 & 6290.2 & 152.375 & --- & 338 \\
+NoCert & 5974.8 & 6289.2 & 157.066 & 146/31259/145 & 0 \\
+Incumbent & 5985.4 & 6289.4 & 152.883 & 151/31262/137 & 332 \\
+NoReuse & 5984.0 & 6288.8 & 153.550 & 131/31267/152 & 340 \\
+\bottomrule\end{tabular}\end{table}
+MICA-OMT 相对 Reference 的累计认证变化为 +16 次，可行覆盖变化为 +5 次，目标值为 128 胜、31265 平、157 负。
+预定的全量保持门槛尚未通过。
+MICA-OMT 导出 338 份 Gram 证书，来自 68 个不同源输入，对应 338 份最优源模型通过独立核验。
+在 58 次配对中，NoCert 找到相同目标值但未完成有限最优认证，MICA-OMT 具有足以关闭该值的 Gram 证书，涉及 12 个不同输入。
+\begin{table}[htbp]\centering
+\caption{MICA-OMT 相对消融的配对 PAR2 差}\label{tab:paired}
+\begin{tabular}{lrr}
+\toprule
+对照 & 平均差，秒 & 同步单侧 95\% 上界 \\
+\midrule
+NoCert & -4.6904 & +15.1088 \\
+Incumbent & -0.5081 & +19.2911 \\
+NoReuse & -1.1745 & +18.6247 \\
+\bottomrule\end{tabular}\end{table}
+统计先在同一输入的五个种子上取均值，再按 11 个题族同步重采样 10,000 次。负差表示 MICA-OMT 的 PAR2 较小，上界小于零才支持该比较的单侧增益判断。
+\paragraph{等价输入回归。}
+在 66 个保留 Reference 正证书的 design 输入中，省略冗余上界前后，自身目标值全部相同。原输入认证 66 例，省略上界后认证 64 例。预算为每次 45 秒，保留两例未在该预算内认证的结果。所有导出证书和对应源模型均通过独立核验。
+\paragraph{复现位置。}
+汇总结果、逐次记录和证据内容摘要见
+\path{evaluation/}。
+运行结束后的独立审计单列，其成本位于求解器实例计时之外。

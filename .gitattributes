@@ -1,0 +1,6 @@
+* -text
+*.pdf binary
+*.gz binary
+solver/mica-omt binary
+solver/lib/* binary
+sdk/*/lib/* binary
