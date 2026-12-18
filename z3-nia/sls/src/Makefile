@@ -14,19 +14,22 @@ LDFLAGS = -L$(Z3_BUILD_DIR) -Wl,-rpath,'$$ORIGIN/lib:$(Z3_BUILD_DIR)'
 
 TARGET = nia_ls
 SRCS =   nia_omt_cutset.cpp nia_omt_model_bridge.cpp nia_omt_optimality.cpp nia_omt_unbounded.cpp nia_omt_feasibility.cpp nia_omt_repair.cpp nia_omt_optimize.cpp nia_omt_first.cpp nia_omt_input.cpp nia_build_instance.cpp  nia_initialize.cpp nia_linear_initialize.cpp nia_restart_repair.cpp nia_ls.cpp    nia_print.cpp call.cpp
-SRCS += nia_omt_objective_slice.cpp
+SRCS += nia_omt_objective_slice.cpp nia_omt_incumbent_search.cpp nia_omt_integer_budget.cpp
+SRCS += nia_omt_quadratic_ellipsoid.cpp
 OBJS = $(SRCS:.cpp=.o)
-HEADERS = nia_omt_legacy_arithmetic.h nia_omt_feasibility.h nia_omt_neighborhood.h nia_omt_repair.h nia_omt_optimize.h nia_omt_first.h nia_omt_input.h nia_Array.h nia_ls.h call.h nia_linear_initialize.h nia_linearize.h nia_lia_sls.h nia_lia_preprocess.h nia_repair_selection.h
+HEADERS = nia_omt_legacy_arithmetic.h nia_omt_feasibility.h nia_omt_incumbent_search.h nia_omt_neighborhood.h nia_omt_repair.h nia_omt_optimize.h nia_omt_first.h nia_omt_input.h nia_Array.h nia_ls.h call.h nia_linear_initialize.h nia_linearize.h nia_lia_sls.h nia_lia_preprocess.h nia_repair_selection.h
 
 all: $(TARGET)
 
-nia_omt_optimize.o: nia_omt_large_target.h nia_omt_unbounded.h nia_omt_optimality.h nia_omt_optimality_schedule.h
+nia_omt_optimize.o: nia_omt_large_target.h nia_omt_unbounded.h nia_omt_optimality.h nia_omt_optimality_schedule.h nia_omt_step_domains.h nia_omt_goal_score.h
 nia_omt_optimality.o: nia_omt_optimality.h nia_omt_model_bridge.h nia_omt_cutset.h
 nia_omt_cutset.o: nia_omt_cutset.h
 nia_omt_model_bridge.o: nia_omt_model_bridge.h
 nia_omt_objective_slice.o: nia_omt_objective_slice.h
-nia_omt_optimality.o: nia_omt_objective_slice.h
-nia_omt_unbounded.o: nia_omt_unbounded.h nia_omt_direction_sls.h
+nia_omt_optimality.o: nia_omt_objective_slice.h nia_omt_objective_projection.h nia_omt_integer_budget.h nia_omt_quadratic_ellipsoid.h
+nia_omt_integer_budget.o: nia_omt_integer_budget.h nia_omt_guarded_product.h
+nia_omt_quadratic_ellipsoid.o: nia_omt_quadratic_ellipsoid.h nia_omt_guarded_product.h
+nia_omt_unbounded.o: nia_omt_unbounded.h nia_omt_direction_sls.h nia_omt_step_domains.h
 
 .PHONY: test-omt-direction-sls
 test-omt-direction-sls:
@@ -187,10 +190,32 @@ $(SCORING_TEST_DIR)/test-omt-cutset: ../tests/test_omt_cutset.cpp nia_omt_cutset
 	mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -o $@ ../tests/test_omt_cutset.cpp nia_omt_cutset.cpp $(LDFLAGS) $(LDLIBS)
 
+.PHONY: test-omt-integer-budget
+test-omt-integer-budget: $(SCORING_TEST_DIR)/test-omt-integer-budget
+	$<
+
+$(SCORING_TEST_DIR)/test-omt-integer-budget: ../tests/test_omt_integer_budget.cpp nia_omt_integer_budget.cpp nia_omt_integer_budget.h nia_omt_guarded_product.h Makefile
+	mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=gnu++17 -I. -o $@ ../tests/test_omt_integer_budget.cpp nia_omt_integer_budget.cpp $(LDFLAGS) $(LDLIBS)
+
+.PHONY: test-omt-quadratic-ellipsoid
+test-omt-quadratic-ellipsoid: $(SCORING_TEST_DIR)/test-omt-quadratic-ellipsoid
+	$<
+
+$(SCORING_TEST_DIR)/test-omt-quadratic-ellipsoid: ../tests/test_omt_quadratic_ellipsoid.cpp nia_omt_quadratic_ellipsoid.cpp nia_omt_quadratic_ellipsoid.h nia_omt_guarded_product.h Makefile
+	mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=gnu++17 -I. -o $@ ../tests/test_omt_quadratic_ellipsoid.cpp nia_omt_quadratic_ellipsoid.cpp $(LDFLAGS) $(LDLIBS)
+
 test-omt-optimality: $(TARGET)
 	mkdir -p $(SCORING_TEST_DIR)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -o $(SCORING_TEST_DIR)/test-omt-optimality ../tests/test_omt_optimality.cpp $(filter-out call.o,$(OBJS)) $(LDFLAGS) $(LDLIBS)
 	$(SCORING_TEST_DIR)/test-omt-optimality
+
+.PHONY: test-omt-incumbent-search
+test-omt-incumbent-search: $(TARGET)
+	mkdir -p $(SCORING_TEST_DIR)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -I. -o $(SCORING_TEST_DIR)/test-omt-incumbent-search ../tests/test_omt_incumbent_search.cpp $(filter-out call.o,$(OBJS)) $(LDFLAGS) $(LDLIBS)
+	$(SCORING_TEST_DIR)/test-omt-incumbent-search
 
 test-optimality-optimization: $(TARGET)
 	PYTHONDONTWRITEBYTECODE=1 python3 ../tests/test_optimality_optimization.py

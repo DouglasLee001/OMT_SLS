@@ -1,4 +1,5 @@
 #pragma once
+#include "nia_omt_optimality.h"
 #include <z3++.h>
 #include <cstdint>
 #include <memory>
@@ -11,6 +12,7 @@ struct OmtObjectiveSliceResult {
     std::unique_ptr<z3::model> source_model;
     uint64_t queries=0,refinements=0;
     uint64_t initial_assertions=0,total_assertions=0,selected_assertions=0;
+    uint64_t priority_seed_assertions=0;
     uint64_t objective_ast_nodes=0,total_ast_nodes=0,initial_ast_nodes=0,selected_ast_nodes=0,traversal_nodes=0;
     double seconds=0;
     std::string reason,certificate_json;
@@ -30,5 +32,5 @@ OmtObjectiveSliceResult solve_omt_objective_slice(
     z3::context& caller_context,const z3::expr_vector& original_hard,
     const z3::expr& original_objective,bool minimize,
     const std::string& original_best,double seconds,
-    const std::string& certificate_output={});
+    const std::string& certificate_output={},const OmtSlicePressure& slice_pressure={});
 }

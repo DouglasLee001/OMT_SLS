@@ -460,6 +460,170 @@ void persistent_session_returns_exact_results_after_resume() {
     check(optimum.proved && optimum.status == "proved" && candidates.starts() == 2,
           "fresh incumbent invalidates the SAT session and obtains its own proof");
 }
+void independent_optimize_checks_original_direction_and_keeps_one_worker() {
+    for (const std::string direction : {"min", "max"}) {
+        const bool min = direction == "min";
+        Fixture fixture(min
+            ? "(declare-const x Int) (assert (>= x 3)) (minimize x) (check-sat)"
+            : "(declare-const x Int) (assert (<= x (- 3))) (maximize x) (check-sat)", "x", direction);
+        fixture.native("VARIABLES 1\n0 I 78\nLITERALS 1\n" + (min
+            ? std::string("1 L 3 1\n-1 1 0 1\n") : std::string("1 L 3 1\n1 1 0 1\n"))
+            + "CLAUSES 1\n1 1\nOBJECTIVE 0 1\n1 1 0 1");
+        nia::OmtOptimalitySession session(fixture.s, false, 0, false, false, 2., 0., 0.,
+                                         false, false, false, true);
+        const auto result = session.run(min ? "-120" : "120", 2., fixture.query);
+        check(result.proved && result.status == "proved" && result.queries == 1
+              && result.candidate_available && result.candidate_value == (min ? "3" : "-3"),
+              "independent Optimize verifies the finite result in " + direction + " without a supplied bound");
+        const auto next = session.run(min ? "7" : "-7", 2., fixture.query);
+        check(next.proved && next.candidate_value == result.candidate_value && session.starts() == 1,
+              "changing an SLS incumbent does not restart standard Optimize");
+        const auto query = read(fixture.query);
+        check(query.find(min ? "(minimize x)" : "(maximize x)") != std::string::npos
+              && query.find("120") == std::string::npos,
+              "independent query artifact contains the original objective and no incumbent cutoff");
+
+        nia::OmtOptimalitySession seeded(fixture.s, false, 0, false, false, 2., 0., 0.,
+                                        false, false, false, true, true);
+        const auto improved = seeded.run(min ? "7" : "-7", 2., fixture.query);
+        const auto seeded_query = read(fixture.query);
+        check(improved.proved && improved.candidate_available && improved.candidate_value == result.candidate_value
+              && seeded_query.find(min ? "(<= x 7)" : "(>= x (- 7))") != std::string::npos,
+              "seeded Optimize uses the verified cutoff with the right direction and retains the optimum");
+        const auto reused = seeded.run(improved.candidate_value, 2., fixture.query);
+        check(reused.proved && seeded.starts() == 1 && read(fixture.query) == seeded_query,
+              "Optimize's original cutoff and worker persist after accepting a better incumbent");
+    }
+    Fixture fixture("(declare-const x Int) (minimize x) (check-sat)");
+    fixture.native("VARIABLES 1\n0 I 78\nLITERALS 0\nCLAUSES 0\nOBJECTIVE 0 1\n1 1 0 1");
+    nia::OmtOptimalitySession session(fixture.s, false, 0, false, false, 2., 0., 0.,
+                                     false, false, false, true);
+    const auto result = session.run("0", 2., fixture.query);
+    check(!result.proved && result.status == "sat" && result.candidate_available,
+          "an infinite Optimize bound can yield a feasible candidate without a finite proof");
+}
+
+void certified_gap_proves_and_preserves_the_two_query_artifacts() {
+    for (const bool minimize : {true, false}) {
+        Fixture fixture(minimize
+            ? "(declare-const x Int) (assert (>= x 3)) (minimize x) (check-sat)"
+            : "(declare-const x Int) (assert (<= x 3)) (maximize x) (check-sat)",
+            "x", minimize ? "min" : "max");
+        nia::OmtOptimalitySession session(fixture.s);
+        const std::string first_query = fixture.directory + "/first.smt2";
+        const std::string bound = minimize ? "2" : "4";
+        const auto first = session.run(bound, 2, first_query);
+        check(first.proved, "the first query certifies an objective bound");
+        const nia::OmtCertifiedBound learned{bound, first_query};
+        const auto gap = session.run("3", 2, fixture.query, {}, learned);
+        check(gap.proved && gap.reason.find(first_query) != std::string::npos, "both parts of the proof are recorded");
+        const auto reduced = fixture.query + ".gap.smt2";
+        const auto equality = "(= x " + bound + ")";
+        check(read(fixture.query).find(equality) == std::string::npos
+              && read(reduced).find(equality) != std::string::npos, "a unit interval is emitted as an integer equality");
+        for (const auto& path : {first_query, reduced, fixture.query}) {
+            z3::context context;
+            z3::solver replay(context);
+            replay.from_file(path.c_str());
+            check(replay.check() == z3::unsat, "original bound, leftover interval and complete query can be replayed");
+        }
+        const auto again = session.run("3", 2, fixture.query, {}, learned);
+        check(again.proved && session.starts() == 2, "the same gap keeps the same proof worker");
+        const auto conflict = session.run("3", 2, fixture.query, {}, {minimize ? "4" : "2", first_query});
+        check(!conflict.proved && conflict.status == "error", "a contradictory bound cannot certify optimality");
+    }
+}
+
+void conditional_bound_keeps_the_better_region_open() {
+    for (const bool minimize : {true, false}) {
+        const std::string objective = minimize ? "(minimize g)" : "(maximize g)";
+        const std::string local = minimize ? "5" : "(- 5)";
+        const std::string better = minimize ? "2" : "(- 2)";
+        Fixture fixture("(declare-const x Int) (declare-const g Int) "
+            "(assert (ite (>= x 0) (= g " + local + ") (= g " + better + "))) "
+            + objective + " (check-sat)", "g", minimize ? "min" : "max");
+        fixture.native("VARIABLES 3\n0 I 78\n1 I 67\n2 I 6b2130\n"
+            "LITERALS 3\n1 L 1 1\n1 1 0 1\n2 L -10 1\n1 1 2 1\n"
+            "3 L 0 1\n-1 1 0 1\nCLAUSES 1\n1 2\nOBJECTIVE 0 1\n1 1 1 1");
+        const auto scoped = nia::prove_omt_guard_bound(fixture.s, minimize ? "5" : "-5",
+                                                       {-1, 2, 3}, 2, fixture.query);
+        check(scoped.status == "guard_bound" && !scoped.proved && scoped.queries == 1,
+              "a condition on the original formula proves only a local bound");
+        check(scoped.guard_literals.size() == 1 && (scoped.guard_literals[0] == -1 || scoped.guard_literals[0] == 3),
+              "the guard certificate names only the original arithmetic assumptions in its core");
+        if (std::filesystem::exists(fixture.query)) {
+            z3::context context;
+            z3::solver replay(context);
+            replay.from_file(fixture.query.c_str());
+            check(replay.check() == z3::unsat, "the certificate replays on the exact source query with its condition");
+            check(read(fixture.query).find("k!0") == std::string::npos, "an unmapped integer cannot enter the source proof");
+        } else check(false, "the conditional query was retained");
+        check(nia::prove_omt_guard_bound(fixture.s, minimize ? "5" : "-5", {1}, 2, "").status == "sat",
+              "the other region still admits a strict improvement");
+        check(nia::prove_omt_guard_bound(fixture.s, minimize ? "5" : "-5", {2}, 2, "").queries == 0,
+              "a guard without a source interpretation cannot certify anything");
+        fixture.run(minimize ? "5" : "-5", "sat");
+    }
+}
+
+void product_refinement_checks_the_complete_strict_query() {
+    Fixture minimum("(declare-const x Int) (declare-const y Int) (assert (>= x 0)) "
+                    "(assert (>= (* x y) 1)) (minimize x) (check-sat)");
+    const auto proved = nia::prove_omt_projected_bound(minimum.s, "1", 2, minimum.query);
+    check(proved.proved && proved.status == "proved" && proved.queries >= 2,
+          "a projected counterexample with a zero factor must trigger a sound product refinement");
+    for (const auto& path : {minimum.query, minimum.query + ".projection.smt2"}) {
+        if (!std::filesystem::exists(path)) { check(false, "projection proof artifact is missing"); continue; }
+        z3::context context;
+        z3::solver replay(context);
+        replay.from_file(path.c_str());
+        check(replay.check() == z3::unsat, "both strict queries reproduce the refutation");
+    }
+    const auto certificate_path = minimum.query + ".projection.json";
+    const auto certificate = read(certificate_path);
+    check(certificate.find("(* x y)") != std::string::npos,
+          "projection artifact identifies the source product assigned to a lifted symbol");
+    check(certificate.find("\"strict_source_smt2\":\"") != std::string::npos
+          && certificate.find("\"relaxation_smt2\":\"") != std::string::npos,
+          "projection certificate contains both replay queries");
+    {
+        nia::OmtOptimalitySession fallback(minimum.s, false, 0, false, false, 2., 0., 0.,
+                                           false, false, false, true);
+        fallback.run("", 2., minimum.query);
+    }
+    check(read(minimum.query).find("(minimize x)") != std::string::npos
+          && read(certificate_path) == certificate,
+          "an independent Optimize query can replace the current query without changing the projection certificate");
+    const auto survives = nia::prove_omt_projected_bound(minimum.s, "2", 2, minimum.query + ".sat");
+    check(!survives.proved && !survives.candidate_available && !std::filesystem::exists(minimum.query + ".sat"),
+          "projection SAT neither proves optimality nor supplies an original model");
+    const auto source_text = read(minimum.source);
+    const auto conflicting_query = minimum.query + ".collision";
+    minimum.s.omt_source = conflicting_query + ".projection.json";
+    std::ofstream(minimum.s.omt_source) << source_text;
+    const auto collision = nia::prove_omt_projected_bound(minimum.s, "1", 2, conflicting_query);
+    check(collision.status == "error" && read(minimum.s.omt_source) == source_text,
+          "the atomic projection certificate cannot overwrite its original SMT input");
+
+    Fixture maximum("(declare-const x Int) (declare-const y Int) (assert (>= x 1)) "
+                    "(assert (>= y 1)) (maximize (* (- 2) x y)) (check-sat)", "(* (- 2) x y)", "max");
+    const auto maximum_proof = nia::prove_omt_projected_bound(maximum.s, "-2", 2, maximum.query);
+    check(maximum_proof.proved, "signed product magnitude must prove the negative integer maximum");
+}
+
+void independent_bounds_survive_unrepresentable_model_coordinates() {
+    Fixture fixture("(declare-const x Int) (declare-const y Int) (assert (>= x 3)) "
+                    "(assert (= y 170141183460469231731687303715884105728)) (minimize x) (check-sat)");
+    fixture.native("VARIABLES 2\n0 I 78\n1 I 79\nLITERALS 1\n1 L 3 1\n-1 1 0 1\n"
+                   "CLAUSES 1\n1 1\nOBJECTIVE 0 1\n1 1 0 1");
+    nia::OmtOptimalitySession session(fixture.s, false, 0, false, false, 2., 0., 0.,
+                                     false, false, false, true);
+    const auto result = session.run("", 2., fixture.query);
+    check(result.proved && result.status == "proved" && result.candidate_value == "3",
+          "matching Optimize bounds retain their exact source value");
+    check(!result.candidate_available && result.candidate.empty(),
+          "an out-of-range source coordinate cannot become a native candidate");
+}
 }
 int main() {
     finite_minimum_and_maximum(); complete_formula_and_eliminated_objectives();
@@ -467,6 +631,11 @@ int main() {
     hard_wallclock_and_worker_reaping(); sat_native_candidates();
     source_feasibility_without_an_incumbent(); source_feasibility_budget_and_missing_input();
     persistent_session_pauses_resumes_and_rebuilds(); persistent_session_returns_exact_results_after_resume();
+    independent_optimize_checks_original_direction_and_keeps_one_worker();
+    certified_gap_proves_and_preserves_the_two_query_artifacts();
+    conditional_bound_keeps_the_better_region_open();
+    product_refinement_checks_the_complete_strict_query();
+    independent_bounds_survive_unrepresentable_model_coordinates();
     persistent_session_worker_dies_with_abrupt_caller();
     if (failures) { std::cerr << failures << " optimality checks failed\n"; return 1; }
     std::cout << "native finite optimality checks passed\n";

@@ -131,8 +131,14 @@ struct Source {
 };
 struct Fact {size_t atom;bool positive;Polynomial poly;};
 struct Cut {bool equality;size_t atom=0;std::string variable;size_t left=0,right=0;Polynomial product;};
+struct LatticeRow {
+    size_t atom;
+    bool positive;
+    Polynomial rounded;
+};
 struct Closure {
     std::set<Monomial> inventory;std::vector<Fact> facts;std::vector<Cut> cuts;std::vector<std::string> truncations;size_t pairs=0;
+    std::vector<LatticeRow> lattice_rows;
     // The 200k guard includes discovery joins, index traversal and every
     // optional polynomial term multiplication, matching the EB indexed policy.
     size_t total_scans=0,join_scans=0,index_scans=0,leading_term_visits=0,inventory_visits=0,split_visits=0,bucket_visits=0,pair_visits=0,multiply_term_visits=0,candidate_pairs=0,join_candidates=0;
@@ -258,6 +264,67 @@ inline Closure select(const Source& source,const Polynomial& bound_poly,const Bu
     }catch(const GenerationExpired&){closure.truncate("generation_deadline");}catch(const IndexScanCap&){closure.truncate("index_scan_cap");}
     return closure;
 }
+inline mpz_class nonconstant_gcd(const Polynomial& row, const Check& checkpoint) {
+    mpz_class divisor;
+    for (const auto& [monomial, coefficient] : row) {
+        checkpoint();
+        if (monomial.empty()) continue;
+        mpz_gcd(divisor.get_mpz_t(), divisor.get_mpz_t(), coefficient.get_mpz_t());
+        if (divisor == 1) break;
+    }
+    return divisor;
+}
+
+inline void append_lattice_rows(const Source& source, const Polynomial& bound_poly,
+                                Closure& closure, const Budget& budget) {
+    size_t work = closure.total_scans;
+    Check checkpoint = [&]() {
+        budget.optional();
+        if (work >= max_pairs) throw IndexScanCap{};
+        ++work;
+    };
+    auto has_room = [&]() { return closure.cuts.size() + closure.lattice_rows.size() < max_cuts; };
+    try {
+        for (size_t at = 0; at <= source.atoms.size() && has_room(); ++at) {
+            checkpoint();
+            const bool own = at == source.atoms.size();
+            if (!own && source.atoms[at].relation == Z3_OP_EQ) continue;
+            const auto& difference = own ? bound_poly : source.atoms[at].difference;
+            const auto divisor = nonconstant_gcd(difference, checkpoint);
+            if (divisor <= 1) continue;
+
+            auto row = own ? bound_poly
+                : normalized(source.atoms[at].relation, difference, true, checkpoint);
+            const auto constant_term = row.find({});
+            const bool tighter_positive = constant_term != row.end() &&
+                !mpz_divisible_p(constant_term->second.get_mpz_t(), divisor.get_mpz_t());
+            if (own && !tighter_positive) continue;
+            for (auto& [monomial, coefficient] : row) {
+                checkpoint();
+                if (monomial.empty())
+                    mpz_fdiv_q(coefficient.get_mpz_t(), coefficient.get_mpz_t(), divisor.get_mpz_t());
+                else
+                    mpz_divexact(coefficient.get_mpz_t(), coefficient.get_mpz_t(), divisor.get_mpz_t());
+            }
+            if (constant_term != row.end() && constant_term->second == 0) row.erase(constant_term);
+
+            // For h = d*q+c, integer h >= 0 is equivalent to q+floor(c/d) >= 0.
+            // Preserve the original Boolean guard for both polarities.
+            checkpoint();
+            if (tighter_positive) closure.lattice_rows.push_back({at, true, row});
+            if (!own && has_room()) {
+                auto complement = add(scale(row, -1, checkpoint), constant(-1), 1, checkpoint);
+                checkpoint();
+                closure.lattice_rows.push_back({at, false, std::move(complement)});
+            }
+        }
+    } catch (const GenerationExpired&) {
+        closure.truncate("lattice_generation_deadline");
+    } catch (const IndexScanCap&) {
+        closure.truncate("lattice_scan_cap");
+    }
+}
+
 struct Mapping {Monomial variables;std::string name;z3::expr symbol;Mapping(Monomial m,std::string n,z3::expr s):variables(std::move(m)),name(std::move(n)),symbol(std::move(s)){};};
 inline std::vector<Mapping> mapping(z3::context& context,const Source& source,const Closure& closure,const Budget& budget){
     size_t prefix_id=0;std::string prefix;
@@ -280,13 +347,34 @@ inline z3::expr_vector build(z3::context& context,const z3::expr_vector& hard,co
         else{z3::expr_vector children(context);for(unsigned i=0;i<node.num_args();++i)children.push_back(booleans.at(node.arg(i).id()));booleans.emplace(id,kind==Z3_OP_AND?z3::mk_and(children):z3::mk_or(children));}
     }
     const auto own=lift(context,bound_poly,symbols,budget)>=context.real_val(0);z3::expr_vector assertions(context);for(unsigned i=0;i<hard.size();++i)assertions.push_back(booleans.at(hard[i].id()));assertions.push_back(own);
-    auto guard=[&](const Fact& fact){auto value=fact.atom==source.atoms.size()?own:atoms.at(fact.atom);return fact.positive?value:!value;};
-    for(const auto& cut:closure.cuts){budget.check();const auto polynomial=lift(context,cut.product,symbols,budget);assertions.push_back(cut.equality?z3::implies(atoms.at(cut.atom),polynomial==context.real_val(0)):z3::implies(guard(closure.facts.at(cut.left))&&guard(closure.facts.at(cut.right)),polynomial>=context.real_val(0)));}
+    auto guard = [&](size_t atom, bool positive) {
+        auto value = atom == source.atoms.size() ? own : atoms.at(atom);
+        return positive ? value : !value;
+    };
+    for (const auto& cut : closure.cuts) {
+        budget.check();
+        const auto polynomial = lift(context, cut.product, symbols, budget);
+        if (cut.equality) {
+            assertions.push_back(z3::implies(atoms.at(cut.atom), polynomial == context.real_val(0)));
+        } else {
+            const auto& left = closure.facts.at(cut.left);
+            const auto& right = closure.facts.at(cut.right);
+            assertions.push_back(z3::implies(guard(left.atom, left.positive) && guard(right.atom, right.positive),
+                                             polynomial >= context.real_val(0)));
+        }
+    }
+    for (const auto& row : closure.lattice_rows) {
+        budget.check();
+        const auto rounded = lift(context, row.rounded, symbols, budget);
+        assertions.push_back(z3::implies(guard(row.atom, row.positive), rounded >= context.real_val(0)));
+    }
     return assertions;
 }
 inline void json_guard(std::ostringstream& out,const Budget& budget){budget.check();require(out.tellp()>=0&&static_cast<uint64_t>(out.tellp())<=max_artifact,"native certificate byte cap");}
 inline std::string certificate(const z3::expr_vector& hard,const z3::expr& objective,bool minimize,const mpz_class& best,const Source& source,const Closure& closure,const std::vector<Mapping>& mappings,const OmtGuardedProductResult& result,const Budget& budget){
-    std::ostringstream out;out<<"{\"schema\":\"native-source-guarded-product-bound-v1\",\"source_hard\":[";
+    std::ostringstream out;
+    out << "{\"schema\":\"native-source-guarded-product-bound-v"
+        << (closure.lattice_rows.empty() ? 1 : 2) << "\",\"source_hard\":[";
     for(unsigned i=0;i<hard.size();++i){json_guard(out,budget);if(i)out<<',';out<<quoted(hard[i].to_string());}
     out<<"],\"original_objective\":"<<quoted(objective.to_string())<<",\"direction\":"<<quoted(minimize?"min":"max")<<",\"own_best\":"<<quoted(best.get_str())<<",\"used_integer_names\":[";
     bool first=true;for(const auto& variable:source.variables){json_guard(out,budget);if(!first)out<<',';first=false;out<<quoted(variable.first);}out<<"],\"used_bool_names\":[],\"monomials\":[";
@@ -294,6 +382,14 @@ inline std::string certificate(const z3::expr_vector& hard,const z3::expr& objec
     out<<"],\"cuts\":[";
     auto fact=[&](size_t index){const auto& value=closure.facts.at(index);out<<"{\"atom\":"<<quoted(value.atom==source.atoms.size()?"@bound":source.atoms.at(value.atom).text)<<",\"polarity\":"<<(value.positive?"true":"false")<<'}';};
     for(size_t i=0;i<closure.cuts.size();++i){json_guard(out,budget);if(i)out<<',';const auto& cut=closure.cuts[i];if(cut.equality)out<<"{\"kind\":\"equality_times_variable\",\"atom\":"<<quoted(source.atoms.at(cut.atom).text)<<",\"variable\":"<<quoted(cut.variable)<<'}';else{out<<"{\"kind\":\"nonnegative_product\",\"left\":";fact(cut.left);out<<",\"right\":";fact(cut.right);out<<'}';}}
+    for (size_t i = 0; i < closure.lattice_rows.size(); ++i) {
+        json_guard(out, budget);
+        if (i != 0 || !closure.cuts.empty()) out << ',';
+        const auto& row = closure.lattice_rows[i];
+        out << "{\"kind\":\"lattice_row\",\"atom\":"
+            << quoted(row.atom == source.atoms.size() ? "@bound" : source.atoms.at(row.atom).text)
+            << ",\"polarity\":" << (row.positive ? "true" : "false") << '}';
+    }
     out<<"],\"query_path\":"<<quoted(result.query_path)<<",\"actual_query_smt2\":"<<quoted(result.actual_query_smt2)<<",\"truncations\":[";
     for(size_t i=0;i<closure.truncations.size();++i){if(i)out<<',';out<<quoted(closure.truncations[i]);}out<<"]}";json_guard(out,budget);return out.str();
 }
@@ -308,26 +404,47 @@ inline void verify_file(const std::string& path,const std::string& expected,cons
     while(in){budget.check();in.read(buffer,sizeof(buffer));const auto count=static_cast<size_t>(in.gcount());require(offset+count<=expected.size()&&expected.compare(offset,count,buffer,count)==0,"guarded-product artifact changed");offset+=count;}require(in.eof()&&offset==expected.size(),"guarded-product artifact incomplete");budget.check();
 }
 inline void reject_late(OmtGuardedProductResult& result,bool late){if(late){result.answer=z3::unknown;result.reason="guarded-product deadline reached";}}
-inline void run(z3::context& context,const z3::expr_vector& hard,const z3::expr& objective,bool minimize,const std::string& exact_best,const std::string& artifact_stem,OmtGuardedProductResult& result,const Budget& budget){
+inline void run(z3::context& context,const z3::expr_vector& hard,const z3::expr& objective,bool minimize,const std::string& exact_best,const std::string& artifact_stem,OmtGuardedProductResult& result,const Budget& budget,bool strengthen_lattice,bool certificate_only){
     budget.check();require(&hard.ctx()==&context&&&objective.ctx()==&context,"original ASTs must share supplied context");require(objective.is_int(),"original objective must be Int");
     const auto best=decimal(exact_best,[&](){budget.check();});Source source(budget);source.parse(hard,objective);const auto own=bound(source.polynomials.at(objective.id()),minimize,best,[&](){budget.check();});result.applicable=true;
-    const auto generation_began=Clock::now();auto closure=select(source,own,budget);result.generation_seconds=std::chrono::duration<double>(Clock::now()-generation_began).count();result.pair_scans=closure.pairs;
+    const auto generation_began=Clock::now();auto closure=select(source,own,budget);
+    if (strengthen_lattice) append_lattice_rows(source, own, closure, budget);
+    result.generation_seconds=std::chrono::duration<double>(Clock::now()-generation_began).count();result.pair_scans=closure.pairs;
     auto mappings=mapping(context,source,closure,budget);auto assertions=build(context,hard,source,own,closure,mappings,budget);z3::solver query(context,"QF_LRA");query.add(assertions);budget.check();
-    result.cuts=closure.cuts.size();result.monomials=mappings.size();result.actual_query_smt2="(set-logic QF_LRA)\n"+query.to_smt2();require(result.actual_query_smt2.size()<=max_artifact,"actual query byte cap");
-    if(!artifact_stem.empty()){const auto stem=std::filesystem::absolute(artifact_stem).lexically_normal().string();result.query_path=stem+".smt2";result.certificate_path=stem+".json";}
-    result.certificate_json=certificate(hard,objective,minimize,best,source,closure,mappings,result,budget);
-    if(!artifact_stem.empty()){persist(result.query_path,result.actual_query_smt2,budget);persist(result.certificate_path,result.certificate_json,budget);}
+    result.cuts=closure.cuts.size()+closure.lattice_rows.size();result.monomials=mappings.size();result.actual_query_smt2="(set-logic QF_LRA)\n"+query.to_smt2();require(result.actual_query_smt2.size()<=max_artifact,"actual query byte cap");
+    const auto save_evidence = [&] {
+        if (!artifact_stem.empty()) {
+            const auto stem = std::filesystem::absolute(artifact_stem).lexically_normal().string();
+            result.query_path = stem + ".smt2";
+            result.certificate_path = stem + ".json";
+        }
+        result.certificate_json = certificate(hard,objective,minimize,best,source,closure,mappings,result,budget);
+        if (!result.query_path.empty()) {
+            persist(result.query_path,result.actual_query_smt2,budget);
+            persist(result.certificate_path,result.certificate_json,budget);
+        }
+    };
+    if (!certificate_only) save_evidence();
     budget.check();const auto milliseconds=static_cast<unsigned>(std::max(1.,std::min(4294967294.,1000.*budget.remaining())));query.set("timeout",milliseconds);result.setup_seconds=budget.elapsed();++result.queries;const auto check_began=Clock::now();
     z3::check_result answer=z3::unknown;try{answer=query.check();result.check_seconds=std::chrono::duration<double>(Clock::now()-check_began).count();}catch(...){result.check_seconds=std::chrono::duration<double>(Clock::now()-check_began).count();throw;}
-    budget.check();if(!artifact_stem.empty()){verify_file(result.query_path,result.actual_query_smt2,budget);verify_file(result.certificate_path,result.certificate_json,budget);}budget.check();
+    budget.check();
+    if (certificate_only && answer == z3::unsat) save_evidence();
+    if (!result.query_path.empty()) {
+        verify_file(result.query_path,result.actual_query_smt2,budget);
+        verify_file(result.certificate_path,result.certificate_json,budget);
+    }
+    budget.check();
     result.reason=answer==z3::unsat?"necessary full-source relaxation UNSAT; incumbent feasibility is caller responsibility":answer==z3::sat?"Real monomial relaxation SAT only; no original model":query.reason_unknown();result.answer=answer;
 }
 } // namespace guarded_product_detail
+
+enum class OmtGuardedArtifacts { all_attempts, certificate_only };
+
 // Uses full unchanged original ASTs. Finite allowance only. SAT never returns a
 // source model. A valid original incumbent is separately required for A2.
-inline OmtGuardedProductResult solve_omt_guarded_product(z3::context& context,const z3::expr_vector& full_original_hard,const z3::expr& original_objective,bool minimize,const std::string& exact_best,double seconds,const std::string& artifact_stem={}){
+inline OmtGuardedProductResult solve_omt_guarded_product(z3::context& context,const z3::expr_vector& full_original_hard,const z3::expr& original_objective,bool minimize,const std::string& exact_best,double seconds,const std::string& artifact_stem={},bool strengthen_lattice=true,OmtGuardedArtifacts artifacts=OmtGuardedArtifacts::all_attempts){
     using namespace guarded_product_detail;OmtGuardedProductResult result;Budget budget(seconds);
-    try{require(std::isfinite(seconds)&&seconds>0&&seconds<=1200,"guarded-product requires finite seconds in(0,1200]");run(context,full_original_hard,original_objective,minimize,exact_best,artifact_stem,result,budget);}
+    try{require(std::isfinite(seconds)&&seconds>0&&seconds<=1200,"guarded-product requires finite seconds in(0,1200]");run(context,full_original_hard,original_objective,minimize,exact_best,artifact_stem,result,budget,strengthen_lattice,artifacts==OmtGuardedArtifacts::certificate_only);}
     catch(const Expired&){result.answer=z3::unknown;result.reason="guarded-product deadline reached";}
     catch(const Unsupported& error){result.applicable=false;result.answer=z3::unknown;result.reason=error.what();}
     catch(const std::exception& error){result.answer=z3::unknown;result.reason=std::string("guarded-product error: ")+error.what();}

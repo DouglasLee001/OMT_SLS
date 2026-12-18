@@ -54,19 +54,64 @@ int Call_fun::func(int argc,char *argv[]){
             <<"usage: nia_ls --z3-version | nia_ls <input> [--initialize=on|off] "
               "[--restart-repair=on|off] [--equality-protection=on|off] [--seed=N] [--model-output=path] [--import-only|--first-solution|--optimize] [--target=integer] [--large-target=positive-integer] [--prove-unbounded] [--unbounded-threshold=positive-integer] [--prove-optimal] [--optimality-resume] [--optimality-burst] [--optimality-cutset] [--optimality-balanced] [--optimality-stall=seconds] [--optimality-timeout=seconds] [--optimality-search-window=seconds] [--initial-z3-after=seconds] [--initial-z3-timeout=seconds] [--optimality-query-output=path] [--isolate-exchange-context] [--slack-repair] [--smt-exchange=backend] [--timeout=seconds]\n";
         (help?std::cout:std::cerr)
-            <<"--plain-z3-proof checks the complete strict improvement query with default Z3 only; conflicts with auxiliary proof options.\n";
+            <<"--plain-z3-proof checks the complete strict improvement query with default Z3 only; conflicts with auxiliary proof options.\n"
+            <<"--independent-optimize runs standard Z3 Optimize without a local-search bound; requires --optimality-resume and --prove-optimal.\n"
+            <<"--seed-optimize-bound seeds standard Optimize with the verified value at its first proof window; requires --independent-optimize.\n"
+            <<"--smt-improvement uses strict source queries after the first feasible model; requires --prove-optimal.\n"
+            <<"--strict-bound-sls uses ordinary feasibility SLS on a strict objective constraint after the first model.\n"
+            <<"--no-objective-sls keeps feasibility search and scheduled proofs; requires --prove-optimal.\n";
         (help?std::cout:std::cerr)
-            <<"--objective-slice checks and refines an original-source assertion subset; requires --prove-optimal.\n";
+            <<"--objective-activity=initial|all seeds Z3 activity from paired local objective probes.\n";
+        (help?std::cout:std::cerr)
+            <<"--conditional-objective-bound learns source-scoped bounds to guide local improvement; requires --prove-optimal.\n";
+        (help?std::cout:std::cerr)
+            <<"--source-projection-proof tries source product constraints to refute strict improvement; requires --prove-optimal.\n"
+            <<"--integer-budget-proof bounds products over fixed integer budgets; requires --prove-optimal.\n"
+            <<"--quadratic-ellipsoid searches strict improvements of a positive definite oriented objective; requires --prove-optimal.\n"
+            <<"--symbolic-cover-proof checks an integer projection with exact finite product links; requires --prove-optimal.\n"
+            <<"--product-threshold-proof checks exact product thresholds in integer difference logic; requires --prove-optimal.\n"
+            <<"--product-threshold-witness returns validated improving models from difference logic; requires --product-threshold-proof.\n";
+        (help?std::cout:std::cerr)
+            <<"--objective-slice checks and refines an original-source assertion subset; requires --prove-optimal.\n"
+            <<"--sls-guided-slice prioritizes constraints that obstruct improving local moves; requires --objective-slice.\n";
         (help?std::cout:std::cerr)
             <<"--objective-slice-budget=SECONDS sets its finite allowance (default 2); requires --objective-slice.\n";
         (help?std::cout:std::cerr)
-            <<"--optimality-tail caps a balanced wait near the total deadline; requires --optimality-balanced and --prove-optimal.\n";
+            <<"--optimality-tail caps a balanced wait near the total deadline; requires --optimality-balanced and --prove-optimal.\n"
+            <<"--optimality-proof-budget=seconds caps cumulative time in dedicated finite proof checks.\n";
         (help?std::cout:std::cerr)
             <<"--advisory-share=FRACTION shares a finite auxiliary prefix of the first proof window (0<FRACTION<1); requires --prove-optimal.\n";
         (help?std::cout:std::cerr)
             <<"--optimality-bv-seconds=SECONDS tries native BV for a soft wall budget before default (0 OFF, or [0.001,1200]); requires --prove-optimal.\n";
         (help?std::cout:std::cerr)
             <<"--guarded-product enables a source-bound QF_LRA proof phase with guarded cubic consequences (OFF by default, at most 3 wall seconds); requires --prove-optimal.\n";
+        (help?std::cout:std::cerr)
+            <<"--trajectory-ray checks incumbent improvement directions for unboundedness; requires --prove-unbounded.\n"
+            <<"--step-domain-ray checks integer half lines through verified incumbents; requires --prove-unbounded.\n"
+            <<"--stalled-axis-ray checks integer half lines when improvement stalls. Requires both proof modes.\n"
+            <<"--trajectory-only-ray skips threshold-triggered direction search; requires --trajectory-ray.\n"
+            <<"--mixed-trajectory-ray combines two verified improving moves into one checked ray; requires --trajectory-ray.\n"
+            <<"--axis-projection synthesizes a ray along a single linear objective before feasibility; requires --prove-unbounded.\n"
+            <<"--projected-trajectory-ray keeps displacement on objective variables; requires --trajectory-ray.\n"
+            <<"--mask-trajectory-ray searches coordinate subsets by failing clauses; requires --trajectory-ray.\n"
+            <<"--projected-trajectory-only skips raw directions; requires a projection mode.\n"
+            <<"--restore-trajectory-ray also restores displacements from failed tail clauses.\n"
+            <<"--polynomial-trajectory-ray checks lifted integer trajectories; requires --trajectory-ray.\n"
+            <<"--coordinate-core omits legacy geometric extrapolation, strict-bound repair and guarded kicks.\n"
+            <<"--direct-coordinate-repair uses unprojected primitive moves after feasibility; requires --coordinate-core.\n"
+            <<"--affine-face-search proposes joint integer moves on affine equality faces.\n"
+            <<"--step-domain-search proposes exact integer jumps over feasible clause intervals.\n"
+            <<"--polynomial-arc-search proposes joint integer moves along quadratic definitions.\n"
+            <<"--guarded-step-jumps jointly changes a Boolean guard and an integer step; requires --step-domain-search.\n"
+            <<"--objective-neighborhood-repair repairs an improving move in a growing residual neighborhood.\n"
+            <<"--adaptive-goal-score learns hard-constraint and target-gap scales.\n"
+            <<"--incumbent-search=direct|affine|sparse tries native improvement before a source proof.\n"
+            <<"--goal-escape-memory penalizes recent failed repair entries for the same incumbent.\n"
+            <<"--goal-initialization builds initial candidates from objective-related constraints.\n"
+            <<"--repair-goal-seed repairs those candidates while retaining their objective level.\n"
+            <<"--operator-schedule=round-robin|ucb selects an available local operator on each trial.\n"
+            <<"--objective-frontier uses source proofs to refine exploratory objective thresholds.\n"
+            <<"--certified-gap-proof proves a source bound and checks the remaining integer objective interval.\n";
         delete m_ls;
         return help?0:2;
     }
@@ -77,6 +122,7 @@ int Call_fun::func(int argc,char *argv[]){
     std::string optimization_target;
     std::string large_target;
     bool prove_unbounded=false,unbounded_threshold_given=false;
+    nia::OmtTrajectoryOptions trajectory;
     std::string unbounded_threshold="1000000";
     nia::OmtOptimalityOptions optimality;
     bool optimality_options_given=false;
@@ -92,14 +138,67 @@ int Call_fun::func(int argc,char *argv[]){
         else if(option=="--first-solution")first_solution=true;
         else if(option=="--optimize")optimize=true;
         else if(option=="--prove-unbounded")prove_unbounded=true;
+        else if(option=="--trajectory-ray")trajectory.enabled=true;
+        else if(option=="--step-domain-ray")trajectory.step_domain=true;
+        else if(option=="--stalled-axis-ray")trajectory.stalled_axis=true;
+        else if(option=="--trajectory-only-ray")trajectory.skip_direction_search=true;
+        else if(option=="--mixed-trajectory-ray")trajectory.mixed=true;
+        else if(option=="--axis-projection")optimality.axis_projection=true;
+        else if(option=="--projected-trajectory-ray")trajectory.projected=true;
+        else if(option=="--mask-trajectory-ray")trajectory.mask=true;
+        else if(option=="--projected-trajectory-only")trajectory.projection_only=true;
+        else if(option=="--restore-trajectory-ray")trajectory.projected=trajectory.restore_projection=true;
+        else if(option=="--polynomial-trajectory-ray")trajectory.polynomial=true;
         else if(option=="--prove-optimal")optimality.enabled=true;
         else if(option=="--plain-z3-proof")optimality.plain_z3_proof=true;
+        else if(option=="--independent-optimize")optimality.independent_optimize=true;
+        else if(option=="--seed-optimize-bound")optimality.seed_optimize_bound=true;
+        else if(option=="--smt-improvement")optimality.smt_improvement=true;
+        else if(option=="--strict-bound-sls")optimality.strict_bound_sls=true;
+        else if(option=="--no-objective-sls")optimality.no_objective_sls=true;
+        else if(option.rfind("--incumbent-search=",0)==0){
+            const auto method=option.substr(option.find('=')+1);
+            if(method=="direct")optimality.incumbent_search=nia::OmtIncumbentSearch::direct;
+            else if(method=="affine")optimality.incumbent_search=nia::OmtIncumbentSearch::affine;
+            else if(method=="sparse")optimality.incumbent_search=nia::OmtIncumbentSearch::sparse;
+            else {std::cerr<<"--incumbent-search requires direct, affine, or sparse\n";delete m_ls;return 2;}
+        }
+        else if(option=="--conditional-objective-bound")optimality.conditional_objective_bound=true;
+        else if(option=="--source-projection-proof")optimality.source_projection_proof=true;
+        else if(option=="--integer-budget-proof")optimality.integer_budget_proof=true;
+        else if(option=="--quadratic-ellipsoid")optimality.quadratic_ellipsoid=true;
+        else if(option=="--symbolic-cover-proof")optimality.symbolic_cover_proof=true;
+        else if(option=="--product-threshold-proof")optimality.product_threshold_proof=true;
+        else if(option=="--product-threshold-witness")optimality.product_threshold_witness=true;
+        else if(option=="--coordinate-core")optimality.coordinate_core=true;
+        else if(option=="--direct-coordinate-repair")optimality.direct_coordinate_repair=true;
+        else if(option=="--affine-face-search")optimality.affine_face_search=true;
+        else if(option=="--step-domain-search")optimality.step_domain_search=true;
+        else if(option=="--polynomial-arc-search")optimality.polynomial_arc_search=true;
+        else if(option=="--guarded-step-jumps")optimality.guarded_step_jumps=true;
+        else if(option=="--objective-neighborhood-repair")optimality.objective_neighborhood_repair=true;
+        else if(option=="--adaptive-goal-score")optimality.adaptive_goal_score=true;
+        else if(option=="--goal-escape-memory")optimality.goal_escape_memory=true;
+        else if(option=="--goal-initialization")optimality.goal_initialization=true;
+        else if(option=="--repair-goal-seed")optimality.repair_goal_seed=true;
+        else if(option=="--objective-frontier")optimality.objective_frontier=true;
+        else if(option=="--certified-gap-proof"){
+            optimality.objective_frontier=true;
+            optimality.certified_gap_proof=true;
+        }
+        else if(option.rfind("--operator-schedule=",0)==0){
+            const auto value=option.substr(option.find('=')+1);
+            if(value=="round-robin")optimality.operator_schedule=nia::OmtOperatorSchedule::round_robin;
+            else if(value=="ucb")optimality.operator_schedule=nia::OmtOperatorSchedule::windowed_ucb;
+            else {std::cerr<<"--operator-schedule requires round-robin or ucb\n";delete m_ls;return 2;}
+        }
         else if(option=="--optimality-resume"){optimality.resume=true;optimality_options_given=true;}
         else if(option=="--optimality-burst"){optimality.burst=true;optimality_options_given=true;}
         else if(option=="--optimality-cutset"){optimality.cutset=true;optimality_options_given=true;}
         else if(option=="--optimality-balanced"){optimality.balanced=true;optimality_options_given=true;}
         else if(option=="--optimality-tail")optimality.tail=true;
         else if(option=="--guarded-product")optimality.guarded_product=true;
+        else if(option=="--residue-bound-proof")optimality.residue_bound_proof=true;
         else if(option.rfind("--optimality-bv-seconds=",0)==0){
             auxiliary_parameter_given=true;
             try{
@@ -123,6 +222,15 @@ int Call_fun::func(int argc,char *argv[]){
             }catch(...){std::cerr<<"invalid advisory fraction: expected a finite fraction strictly between 0 and 1\n";delete m_ls;return 2;}
         }
         else if(option=="--objective-slice")optimality.objective_slice=true;
+        else if(option=="--sls-guided-slice")optimality.sls_guided_slice=true;
+        else if(option=="--objective-activity=initial"||option=="--objective-activity=all"){
+#ifdef NIA_LS_EMBEDDED
+            optimality.objective_activity=option=="--objective-activity=all"
+                ?nia::OmtObjectiveActivity::all:nia::OmtObjectiveActivity::initial;
+#else
+            std::cerr<<"--objective-activity requires embedded Z3\n";delete m_ls;return 2;
+#endif
+        }
         else if(option.rfind("--objective-slice-budget=",0)==0){
             slice_budget_given=true;
             try{
@@ -140,13 +248,15 @@ int Call_fun::func(int argc,char *argv[]){
             if(mode=="backend")optimality.smt_exchange=1;
             else {std::cerr<<"invalid --smt-exchange: expected backend\n";delete m_ls;return 2;}
         }
-        else if(option.rfind("--optimality-stall=",0)==0 || option.rfind("--optimality-timeout=",0)==0){
+        else if(option.rfind("--optimality-stall=",0)==0 || option.rfind("--optimality-timeout=",0)==0
+            ||option.rfind("--optimality-proof-budget=",0)==0){
             optimality_options_given=true;
             try{
                 const std::string value=option.substr(option.find('=')+1);
                 size_t used=0;const double seconds=std::stod(value,&used);
                 if(used!=value.size()||!std::isfinite(seconds)||seconds<=0)throw std::invalid_argument("seconds");
                 if(option.rfind("--optimality-stall=",0)==0)optimality.stall_seconds=seconds;
+                else if(option.rfind("--optimality-proof-budget=",0)==0)optimality.proof_budget_seconds=seconds;
                 else optimality.timeout_seconds=seconds;
             }catch(...){std::cerr<<"invalid optimality seconds: expected a finite positive number\n";delete m_ls;return 2;}
         }
@@ -240,19 +350,129 @@ int Call_fun::func(int argc,char *argv[]){
         std::cerr<<"--prove-unbounded requires --optimize; --unbounded-threshold requires --prove-unbounded\n";
         delete m_ls;return 2;
     }
+    if(trajectory.enabled&&!prove_unbounded){
+        std::cerr<<"--trajectory-ray requires --prove-unbounded\n";delete m_ls;return 2;
+    }
+    if(trajectory.step_domain&&!prove_unbounded){
+        std::cerr<<"--step-domain-ray requires --prove-unbounded\n";delete m_ls;return 2;
+    }
+    if(trajectory.stalled_axis&&(!prove_unbounded||!optimality.enabled)){
+        std::cerr<<"--stalled-axis-ray requires --prove-unbounded and --prove-optimal\n";delete m_ls;return 2;
+    }
+    if(optimality.axis_projection&&!prove_unbounded){
+        std::cerr<<"--axis-projection requires --prove-unbounded\n";delete m_ls;return 2;
+    }
+    if(trajectory.mask&&(!trajectory.enabled||trajectory.polynomial||trajectory.mixed||trajectory.projected)){
+        std::cerr<<"--mask-trajectory-ray requires --trajectory-ray and excludes other trajectory methods\n";
+        delete m_ls;return 2;
+    }
+    if(trajectory.projected&&!trajectory.enabled){
+        std::cerr<<"projected trajectory options require --trajectory-ray\n";delete m_ls;return 2;
+    }
+    if(trajectory.projection_only&&(!trajectory.projected||trajectory.mixed||trajectory.polynomial)){
+        std::cerr<<"--projected-trajectory-only requires projection and excludes mixed and polynomial modes\n";delete m_ls;return 2;
+    }
+    if(trajectory.polynomial&&!trajectory.enabled){
+        std::cerr<<"--polynomial-trajectory-ray requires --trajectory-ray\n";delete m_ls;return 2;
+    }
+    if(trajectory.mixed&&!trajectory.enabled){
+        std::cerr<<"--mixed-trajectory-ray requires --trajectory-ray\n";delete m_ls;return 2;
+    }
+    if(trajectory.skip_direction_search&&(!trajectory.enabled||optimality.axis_projection)){
+        std::cerr<<"--trajectory-only-ray requires --trajectory-ray and excludes --axis-projection\n";delete m_ls;return 2;
+    }
+    if(optimality.smt_improvement&&!optimality.enabled){
+        std::cerr<<"--smt-improvement requires --prove-optimal\n";delete m_ls;return 2;
+    }
+    if(optimality.no_objective_sls&&(!optimize||!optimality.enabled)){
+        std::cerr<<"--no-objective-sls requires --optimize and --prove-optimal\n";
+        delete m_ls;return 2;
+    }
+    if(optimality.no_objective_sls&&(optimality.smt_improvement||optimality.strict_bound_sls)){
+        std::cerr<<"--no-objective-sls conflicts with --smt-improvement and --strict-bound-sls\n";
+        delete m_ls;return 2;
+    }
+    if(optimality.incumbent_search!=nia::OmtIncumbentSearch::disabled&&!optimality.enabled){
+        std::cerr<<"--incumbent-search requires --prove-optimal\n";delete m_ls;return 2;
+    }
+    if(optimality.guarded_step_jumps&&!optimality.step_domain_search){
+        std::cerr<<"--guarded-step-jumps requires --step-domain-search\n";delete m_ls;return 2;
+    }
+    if(optimality.goal_escape_memory&&!optimality.adaptive_goal_score){
+        std::cerr<<"--goal-escape-memory requires --adaptive-goal-score\n";delete m_ls;return 2;
+    }
+    if(optimality.repair_goal_seed&&!optimality.goal_initialization){
+        std::cerr<<"--repair-goal-seed requires --goal-initialization\n";delete m_ls;return 2;
+    }
+    if(optimality.direct_coordinate_repair&&!optimality.coordinate_core){
+        std::cerr<<"--direct-coordinate-repair requires --coordinate-core\n";delete m_ls;return 2;
+    }
+    if(optimality.smt_improvement&&(optimality.affine_face_search||optimality.step_domain_search||optimality.polynomial_arc_search||optimality.objective_neighborhood_repair
+        ||optimality.adaptive_goal_score||optimality.operator_schedule!=nia::OmtOperatorSchedule::fixed)){
+        std::cerr<<"--smt-improvement conflicts with local objective move and scoring options\n";delete m_ls;return 2;
+    }
+    if(optimality.strict_bound_sls&&(!optimize||optimality.smt_improvement||optimality.coordinate_core
+        ||optimality.affine_face_search||optimality.step_domain_search||optimality.polynomial_arc_search
+        ||optimality.slack_repair||optimality.objective_neighborhood_repair||optimality.adaptive_goal_score
+        ||optimality.operator_schedule!=nia::OmtOperatorSchedule::fixed
+        ||optimality.incumbent_search!=nia::OmtIncumbentSearch::disabled)){
+        std::cerr<<"--strict-bound-sls conflicts with other objective search options or a non-optimization mode\n";
+        delete m_ls;return 2;
+    }
+    if(optimality.conditional_objective_bound&&(!optimality.enabled||optimality.plain_z3_proof
+        ||optimality.independent_optimize||optimality.smt_improvement)){
+        std::cerr<<"--conditional-objective-bound requires --prove-optimal with local objective search and coupled proofs\n";
+        delete m_ls;return 2;
+    }
+    if(optimality.source_projection_proof&&!optimality.enabled){
+        std::cerr<<"--source-projection-proof requires --prove-optimal\n";delete m_ls;return 2;
+    }
+    if(optimality.integer_budget_proof&&!optimality.enabled){
+        std::cerr<<"--integer-budget-proof requires --prove-optimal\n";delete m_ls;return 2;
+    }
+    if(optimality.quadratic_ellipsoid&&!optimality.enabled){
+        std::cerr<<"--quadratic-ellipsoid requires --prove-optimal\n";delete m_ls;return 2;
+    }
+    if(optimality.symbolic_cover_proof&&!optimality.enabled){
+        std::cerr<<"--symbolic-cover-proof requires --prove-optimal\n";delete m_ls;return 2;
+    }
+    if(optimality.product_threshold_proof&&!optimality.enabled){
+        std::cerr<<"--product-threshold-proof requires --prove-optimal\n";delete m_ls;return 2;
+    }
+    if(optimality.product_threshold_witness&&!optimality.product_threshold_proof){
+        std::cerr<<"--product-threshold-witness requires --product-threshold-proof\n";delete m_ls;return 2;
+    }
     if(optimality.plain_z3_proof&&!optimality.enabled){
         std::cerr<<"--plain-z3-proof requires --prove-optimal\n";
         delete m_ls;return 2;
     }
     if(optimality.plain_z3_proof&&(auxiliary_parameter_given||slice_budget_given
         ||optimality.cutset||optimality.smt_exchange
-        ||optimality.isolate_exchange_context||optimality.objective_slice||optimality.guarded_product)){
+        ||optimality.isolate_exchange_context||optimality.objective_slice||optimality.guarded_product
+        ||optimality.residue_bound_proof||optimality.source_projection_proof||optimality.integer_budget_proof
+        ||optimality.quadratic_ellipsoid||optimality.symbolic_cover_proof||optimality.product_threshold_proof
+        ||optimality.objective_activity!=nia::OmtObjectiveActivity::off)){
         std::cerr<<"--plain-z3-proof conflicts with auxiliary proof options\n";
         delete m_ls;return 2;
+    }
+    if(optimality.independent_optimize&&(!optimality.enabled||!optimality.resume
+        ||optimality.plain_z3_proof||optimality.objective_frontier||optimality.smt_improvement
+        ||optimality.quadratic_ellipsoid||optimality.symbolic_cover_proof||optimality.product_threshold_proof)){
+        std::cerr<<"--independent-optimize requires --prove-optimal and --optimality-resume, and selects its own proof backend\n";
+        delete m_ls;return 2;
+    }
+    if(optimality.seed_optimize_bound&&!optimality.independent_optimize){
+        std::cerr<<"--seed-optimize-bound requires --independent-optimize\n";delete m_ls;return 2;
     }
     if(optimality.tail&&(!optimality.balanced||!optimality.enabled)){
         std::cerr<<"--optimality-tail requires --optimality-balanced and --prove-optimal\n";
         delete m_ls;return 2;
+    }
+    if(optimality.residue_bound_proof&&!optimality.enabled){
+        std::cerr<<"--residue-bound-proof requires --prove-optimal\n";delete m_ls;return 2;
+    }
+    if(optimality.objective_frontier&&!optimality.enabled){
+        std::cerr<<"--objective-frontier requires --prove-optimal\n";delete m_ls;return 2;
     }
     if(optimality.advisory_share>0&&!optimality.enabled){
         std::cerr<<"--advisory-share requires --prove-optimal\n";delete m_ls;return 2;
@@ -272,6 +492,13 @@ int Call_fun::func(int argc,char *argv[]){
     if(optimality.objective_slice&&!optimality.enabled){
         std::cerr<<"--objective-slice requires --prove-optimal\n";
         delete m_ls;return 2;
+    }
+    if(optimality.sls_guided_slice&&!optimality.objective_slice){
+        std::cerr<<"--sls-guided-slice requires --objective-slice\n";delete m_ls;return 2;
+    }
+    if(optimality.objective_activity!=nia::OmtObjectiveActivity::off
+        &&(!optimality.enabled||optimality.independent_optimize)){
+        std::cerr<<"--objective-activity requires coupled finite proofs\n";delete m_ls;return 2;
     }
     if(slice_budget_given&&!optimality.objective_slice){
         std::cerr<<"--objective-slice-budget requires --objective-slice\n";delete m_ls;return 2;
@@ -311,7 +538,7 @@ int Call_fun::func(int argc,char *argv[]){
         }
         if(optimize){
             const double import_seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-invocation_began).count();
-            const int result=nia::run_omt_optimization(*m_ls,argv[1],initialize_enabled,timeout_seconds,import_seconds,model_output,optimization_target,large_target,prove_unbounded?unbounded_threshold:"",optimality);
+            const int result=nia::run_omt_optimization(*m_ls,argv[1],initialize_enabled,timeout_seconds,import_seconds,model_output,optimization_target,large_target,prove_unbounded?unbounded_threshold:"",optimality,trajectory);
             delete m_ls;return result;
         }
         if(first_solution){

@@ -36,8 +36,9 @@ void visit(const Budget& budget,OmtObjectiveSliceResult& result){
     budget.check();require(++result.traversal_nodes<=max_traversal,"source traversal guard exceeded");
 }
 using Constants=std::set<unsigned>;
-struct AstSummary {uint64_t nodes=0;Constants constants;};
-AstSummary summarize(const z3::expr& expression,const Budget& budget,OmtObjectiveSliceResult& result){
+struct AstSummary {uint64_t nodes=0;Constants constants;double pressure=0;};
+AstSummary summarize(const z3::expr& expression,const Budget& budget,OmtObjectiveSliceResult& result,
+                     const OmtSlicePressure& pressure={}){
     AstSummary summary;std::set<unsigned> visited;std::vector<z3::expr> pending{expression};
     while(!pending.empty()){
         visit(budget,result);auto current=pending.back();pending.pop_back();
@@ -45,7 +46,14 @@ AstSummary summarize(const z3::expr& expression,const Budget& budget,OmtObjectiv
         require(++summary.nodes<=max_ast_work,"source component AST guard exceeded");
         require(!current.is_quantifier(),"quantified source is unsupported");
         if(current.is_app()){
-            if(current.num_args()==0&&current.decl().decl_kind()==Z3_OP_UNINTERPRETED)summary.constants.insert(current.id());
+            if(current.num_args()==0&&current.decl().decl_kind()==Z3_OP_UNINTERPRETED){
+                summary.constants.insert(current.id());
+                if(!pressure.empty()&&(current.is_int()||current.is_bool())){
+                    const auto hint=pressure.find({current.decl().name().str(),current.is_int()});
+                    if(hint!=pressure.end()&&std::isfinite(hint->second))
+                        summary.pressure=std::max(summary.pressure,hint->second);
+                }
+            }
             for(unsigned i=current.num_args();i>0;--i){
                 budget.check();
                 require(pending.size()<max_traversal,"source traversal stack guard exceeded");pending.push_back(current.arg(i-1));
@@ -177,7 +185,8 @@ void trace(const char* phase,const OmtObjectiveSliceResult& result,const char* d
 }
 }
 OmtObjectiveSliceResult solve_omt_objective_slice(z3::context& context,const z3::expr_vector& original_hard,
-    const z3::expr& original_objective,bool minimize,const std::string& original_best,double seconds,const std::string& certificate_output){
+    const z3::expr& original_objective,bool minimize,const std::string& original_best,double seconds,
+    const std::string& certificate_output,const OmtSlicePressure& slice_pressure){
     OmtObjectiveSliceResult result;Budget budget(seconds);AtomicCertificate publication;trace("entry",result);
     try {
         require(std::isfinite(seconds)&&seconds>0,"objective slice requires a finite positive time allowance");budget.check();
@@ -188,12 +197,38 @@ OmtObjectiveSliceResult solve_omt_objective_slice(z3::context& context,const z3:
         auto flattened=flatten(original_hard,budget,result);std::vector<Component> components;components.reserve(flattened.size());
         std::vector<size_t> selected;Constants active_variables;
         for(const auto& expression:flattened){
-            budget.check();auto ast=summarize(expression,budget,result);
+            budget.check();auto ast=summarize(expression,budget,result,slice_pressure);
             require(ast.nodes<=max_ast_work-result.total_ast_nodes,"total source AST work guard exceeded");result.total_ast_nodes+=ast.nodes;
             const bool seed=intersects(ast.constants,objective.constants,budget);
             components.emplace_back(expression,std::move(ast));
             if(seed){auto& current=components.back();current.active=true;selected.push_back(components.size()-1);
                 result.initial_ast_nodes+=current.ast.nodes;active_variables.insert(current.ast.constants.begin(),current.ast.constants.end());}
+        }
+        if(!slice_pressure.empty()&&result.initial_ast_nodes<std::min(max_seed_ast,result.total_ast_nodes/2)){
+            std::vector<size_t> priority;
+            for(size_t i=0;i<components.size();++i){
+                budget.check();
+                if(!components[i].active&&components[i].ast.pressure>0)priority.push_back(i);
+            }
+            const size_t considered=std::min<size_t>(16,priority.size());
+            std::partial_sort(priority.begin(),priority.begin()+considered,priority.end(),[&](size_t a,size_t b){
+                const auto& left=components[a].ast;
+                const auto& right=components[b].ast;
+                const double p=left.pressure/std::sqrt(double(left.nodes));
+                const double q=right.pressure/std::sqrt(double(right.nodes));
+                return p!=q?p>q:a<b;
+            });
+            const uint64_t seed_limit=std::min({max_seed_ast,result.total_ast_nodes/2,result.initial_ast_nodes+512});
+            for(size_t i=0;i<considered&&result.priority_seed_assertions<4;++i){
+                budget.check();
+                auto& current=components[priority[i]];
+                if(current.ast.nodes>seed_limit-result.initial_ast_nodes)continue;
+                current.active=true;
+                selected.push_back(priority[i]);
+                active_variables.insert(current.ast.constants.begin(),current.ast.constants.end());
+                result.initial_ast_nodes+=current.ast.nodes;
+                ++result.priority_seed_assertions;
+            }
         }
         result.initial_assertions=selected.size();result.selected_assertions=selected.size();result.selected_ast_nodes=result.initial_ast_nodes;
         require(result.initial_ast_nodes<=max_seed_ast,"initial source AST work exceeds 8192-node gate");

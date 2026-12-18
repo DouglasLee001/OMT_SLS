@@ -1,5 +1,51 @@
 # Benchmark 批量运行
 
+## 复跑 2026-12-17 的严格改善搜索和无界证书实验
+
+用 [run_mask_case.py](run_mask_case.py) 对单个 `.smt2` 或 `.nia` 运行五个配置中的一个。默认使用已核对摘要的 `z3-nia/build/z3-omt-mask`，每例转换后限时 1,200 秒。[方法与消融报告](../writing_paper/materials/OMT_NIA_方法与消融_20261217.md) 列出其余配置、构建说明和全集结果。下方 12 月 6 日的批量脚本对应较早的实验设计。
+
+```bash
+python3 script/run_mask_case.py /data/shared/lbh/OMT/benchmarks/QF_NIA/20170427-VeryMax/ITS/From_T2__n-5.t2__p4713_edge_closing_0@1.smt2 --profile mask
+```
+
+## 复现 2026-12-06 的三项主消融
+
+下面的入口从当前嵌入式 Z3 可执行文件冻结完整组及三项主消融。四组共用 6,310 个实例和同一份对手表，在 node3–5 每台用 180 并行，单例限时 1,200 秒。最后输出 `summary.md` 和 `comparison.json`。 [论文证据表](../writing_paper/materials/OMT_NIA_消融证据表.md)
+
+```bash
+cmake --build z3-nia/build --target shell --parallel 8
+study_dir="/data/shared/lbh/OMT/result/ProofAware_$(date -u +%Y%m%d_%H%M%S)"
+bash script/run_proof_aware_ablations.sh "$study_dir"
+```
+
+加 `--prepare-only` 可以先检查四组冻结清单，再用结果目录下的 `run-frozen.sh` 启动。需要重放指定版本时，可以用 `OMT_ABLATION_SOLVER` 指定已有的嵌入式可执行文件。
+
+## 复现 2026-12-04 的认证候选
+
+编译当前工作区并复跑完整组。该组启用守卫乘积、有限域覆盖和改善轨迹射线，使用种子 0。
+
+```bash
+cd /home/lbh/OMT
+bash z3-nia/build.sh && bash script/run_tactic_chain.sh \
+  --solver-option=--seed=0 --hash-inputs
+```
+
+全集为 6310 例，node3–5 每台 180 并行，单例总时限 1200 秒。结果写入新的
+`/data/shared/lbh/OMT/result/NIA_<时间戳>/`。使用同一组参数调用
+`script/run_tactic_chain.sh --dry-run` 可核对选例和资源配置。
+
+编译后可用下面的命令提交整套消融。总控冻结同一个二进制和输入清单，依次执行完整组、关闭守卫乘积、
+关闭有限覆盖、原方向搜索对照和关闭无界认证。全部完成后在实验根目录生成 `summary.md` 和 `comparison.json`。
+
+```bash
+study_dir="/data/shared/lbh/OMT/result/Certification_$(date -u +%Y%m%d_%H%M%S)"
+bash script/run_certification_ablations.sh "$study_dir" \
+  /data/shared/lbh/OMT/result/NIA_20261204_142454_195545 0
+```
+
+成功求解计 A1 与 A2。配对检验按实例及源问题分块计算，并对三项主消融做 Holm 校正。
+实验设置和已核实的结果见 [认证消融计划](../docs/superpowers/plans/2026-12-04-certification-ablation.md)。
+
 ## 当前统一tactic链：node3–5各180并行
 
 ```bash
@@ -8,8 +54,9 @@ bash script/run_tactic_chain.sh
 ```
 
 2026-11-05起，5秒arith2尝试、BV120和默认后备已合成一个Z3 tactic solver，
-由一次 `check()` 内部按顺序切换；guarded-product和有限覆盖保留。
-SAT模型校验回灌、无界方向SLS、外层证明预算和暂停续跑继续使用原配置。
+由一次 `check()` 内部按顺序切换，启用守卫乘积和有限覆盖。
+无界认证启用改善轨迹射线和原方向 SLS。已有命令仍可显式传入 `--solver-option=--trajectory-ray`。
+SAT 模型校验回灌、外层证明预算和暂停续跑沿用该配置。
 两种开关的旧实验入口也继续有效，控制是否省略对应的tactic分支。
 `--isolate-exchange-context` 现在隔离整条后备链。
 

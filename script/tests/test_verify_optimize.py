@@ -52,6 +52,90 @@ class OptimizationVerifierTests(unittest.TestCase):
         self.write_tables()
         self.write_artifacts()
 
+    def test_trajectory_certificate_can_precede_the_direction_search_threshold(self):
+        final = dict(event='final', status='sat', termination='unbounded_proved',
+                     objective_value='-1', model_validated=True, is_optimal=False,
+                     is_unbounded=True, unbounded_threshold='1000000',
+                     unbounded_attempts=1, unbounded_queries=0, unbounded_seconds=.01,
+                     unbounded_status='proved', unbounded_direction_backend='trajectory',
+                     trajectory_ray_attempts=2, trajectory_ray_seconds=.03,
+                     time_to_unbounded_seconds=.22, unbounded_certificate={},
+                     elapsed_seconds=.25, time_to_best_seconds=.20)
+        validate = self.verifier.validate_unbounded_metadata
+        self.assertTrue(validate(final, True, 1000000, -1, 'min', 1))
+        projected = dict(final, unbounded_direction_backend='projected_trajectory',
+                         projected_trajectory_ray=True, projected_ray_attempts=1)
+        self.assertTrue(validate(projected, True, 1000000, -1, 'min', 1))
+        restored = dict(projected, unbounded_direction_backend='restored_trajectory', restore_trajectory_ray=True)
+        self.assertTrue(validate(restored, True, 1000000, -1, 'min', 1))
+        for invalid in (dict(final, projected_trajectory_only=True),
+                        dict(projected, projected_ray_attempts=0), dict(projected, projected_ray_attempts=3),
+                        dict(restored, restore_trajectory_ray=False), dict(projected, projected_trajectory_ray=False)):
+            with self.assertRaises(ValueError):
+                validate(invalid, True, 1000000, -1, 'min', 1)
+        mask = dict(final, unbounded_direction_backend='mask_trajectory', mask_trajectory_ray=True)
+        self.assertTrue(validate(mask, True, 1000000, -1, 'min', 1))
+        for invalid in (dict(mask, mask_trajectory_ray=False), dict(mask, projected_trajectory_ray=True),
+                        dict(final, mask_trajectory_ray=True)):
+            with self.assertRaises(ValueError):
+                validate(invalid, True, 1000000, -1, 'min', 1)
+        mixed = dict(final, unbounded_direction_backend='mixed_trajectory', mixed_trajectory_ray=True,
+                     mixed_ray_attempts=1, trajectory_only_ray=True)
+        self.assertTrue(validate(mixed, True, 1000000, -1, 'min', 1))
+        with self.assertRaisesRegex(ValueError, 'lacks a checked combination'):
+            validate(dict(mixed, mixed_ray_attempts=0), True, 1000000, -1, 'min', 1)
+        with self.assertRaises(ValueError):
+            validate(dict(final, unbounded_direction_backend='sls'), True, 1000000, -1, 'min', 1)
+        with self.assertRaises(ValueError):
+            validate(dict(final, trajectory_ray_attempts=0), True, 1000000, -1, 'min', 1)
+
+    def test_axis_projection_can_construct_the_first_finite_witness(self):
+        final = dict(event='final', status='sat', termination='unbounded_proved',
+                     objective_value='25', model_validated=True, is_optimal=False,
+                     is_unbounded=True, unbounded_threshold='1000000',
+                     unbounded_attempts=1, unbounded_queries=1, unbounded_seconds=.08,
+                     unbounded_status='proved', unbounded_direction_backend='axis_projection',
+                     axis_projection_status='proved', axis_projection_seconds=.08,
+                     time_to_unbounded_seconds=.21, unbounded_certificate={'kind': 'lia_ray'},
+                     elapsed_seconds=.22, time_to_best_seconds=.20)
+        validate = self.verifier.validate_unbounded_metadata
+        self.assertTrue(validate(final, True, 1000000, 25, 'max', 1))
+        with self.assertRaises(ValueError):
+            validate(dict(final, axis_projection_status='waiting'), True, 1000000, 25, 'max', 1)
+        with self.assertRaises(ValueError):
+            validate(dict(final, time_to_unbounded_seconds=.19), True, 1000000, 25, 'max', 1)
+
+    def polynomial_ray_example(self):
+        native = dict(status='ready', direction='min', variables={0: ('I', 'x'), 1: ('I', 'z')},
+                      literals={1: ('E', (0, [(1, [(1, 1)]), (1, [(0, 2)])])),
+                                2: ('L', (-2, [(1, [(0, 1)])]))},
+                      clauses=[[1], [2, -2]], objective=(0, [(1, [(1, 1)])]))
+        certificate = dict(kind='polynomial_ray', version=1, base=['2', '-4'],
+                           coordinates=[['2', '1'], ['-4', '-4', '-1']], start='1',
+                           literals=[-2, 1], objective_polynomial=['-4', '-4', '-1'])
+        return native, certificate, 'x\t2\nz\t-4\n'
+
+    def test_polynomial_ray_lifts_native_equality_and_tail_witness(self):
+        native, certificate, model = self.polynomial_ray_example()
+        validate = self.verifier.verify_unbounded_certificate
+        self.assertEqual(validate(native, certificate, model), -4)
+        with self.assertRaisesRegex(ValueError, 'tail'):
+            validate(native, dict(certificate, start='0'), model)
+        with self.assertRaisesRegex(ValueError, 'literal'):
+            validate(native, dict(certificate, coordinates=[['2', '1'], ['-4', '-4', '-2']]), model)
+        with self.assertRaisesRegex(ValueError, 'cover'):
+            validate(dict(native, clauses=[[1], [2]]), certificate, model)
+
+    def test_polynomial_ray_cannot_disagree_with_the_base_or_reported_objective(self):
+        native, certificate, model = self.polynomial_ray_example()
+        validate = self.verifier.verify_unbounded_certificate
+        with self.assertRaisesRegex(ValueError, 'base'):
+            validate(native, dict(certificate, base=['1', '-1']), model)
+        with self.assertRaisesRegex(ValueError, 'objective'):
+            validate(native, dict(certificate, objective_polynomial=['-4', '-1']), model)
+        with self.assertRaisesRegex(ValueError, 'strictly improve'):
+            validate(dict(native, direction='max'), certificate, model)
+
     def write_tables(self, z3='8', z3_proven='true', oms='10', oms_proven='false', subset='bounded'):
         suffix = 'bound' if subset == 'bounded' else subset
         for suite in ('original', 'new'):

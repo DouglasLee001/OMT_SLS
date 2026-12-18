@@ -14,6 +14,7 @@ import time
 TRANSLATION_SHA256='1abdad7d3975796a40a0f045bc740d4d9bfd9c3ac36e4a241c16d1bc14c7d3e8'
 PREVIOUS_TRANSLATION_SHA256='dd897b9bd1aa4596cf899dc66da45f567d4a88c97a4e43e26a15337cabd39091'
 LEGACY_TRANSLATION_SHA256='9fb3cf5db313d7968f68c75960999049969ea85d4b0931ef3ef516af4704d5b4'
+LATTICE_TRANSLATION_SHA256='a3edb7ed7350eae2c1e43e519b4d74a187d1893acd4153064d5785831c86e264'
 FIELDS={'schema','source_hard','original_objective','direction','own_best','used_integer_names','used_bool_names','monomials','cuts','query_path','actual_query_smt2','truncations'}
 
 def require(condition,message):
@@ -21,13 +22,17 @@ def require(condition,message):
 
 def digest(data):return hashlib.sha256(data).hexdigest()
 
-def translation_module(value):
+def translation_module(value, *, lattice=False):
+    known = (TRANSLATION_SHA256, PREVIOUS_TRANSLATION_SHA256,
+             LEGACY_TRANSLATION_SHA256, LATTICE_TRANSLATION_SHA256)
+    pinned = LATTICE_TRANSLATION_SHA256 if lattice else TRANSLATION_SHA256
     if value is not None and hasattr(value,'validate_certificate'):
         path=Path(value.__file__).resolve(strict=True)
-        identity=digest(path.read_bytes());require(identity in(TRANSLATION_SHA256,PREVIOUS_TRANSLATION_SHA256,LEGACY_TRANSLATION_SHA256),'translation checker identity mismatch')
+        identity=digest(path.read_bytes());require(identity in known,'translation checker identity mismatch')
         return value,path,identity
-    path=Path(value)if value is not None else Path(__file__).with_name('verify_guarded_product_certificate.py')
-    path=path.resolve(strict=True);identity=digest(path.read_bytes());require(path.is_file()and(identity==TRANSLATION_SHA256 or value is not None and identity in(PREVIOUS_TRANSLATION_SHA256,LEGACY_TRANSLATION_SHA256)),'translation checker identity mismatch')
+    filename = 'verify_guarded_monomial_certificate.py' if lattice else 'verify_guarded_product_certificate.py'
+    path=Path(value)if value is not None else Path(__file__).with_name(filename)
+    path=path.resolve(strict=True);identity=digest(path.read_bytes());require(path.is_file()and identity in ((pinned,) if value is None else known),'translation checker identity mismatch')
     spec=importlib.util.spec_from_file_location('_frozen_independent_guarded_product_'+identity,path)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module,path,identity
 
@@ -75,7 +80,14 @@ a file input is bound to its original JSON bytes before and after validation.
     require(len(native_bytes)<=64*1024*1024,'native certificate byte resource limit');native_hash=digest(native_bytes);budget.step()
     try:cert=json.loads(native_bytes,object_pairs_hook=duplicate_free_object,parse_constant=lambda v:(_ for _ in()).throw(ValueError('nonfinite native JSON value')))
     except (UnicodeError,json.JSONDecodeError,RecursionError)as error:raise ValueError('invalid native certificate JSON')from error
-    require(type(cert)is dict and set(cert)==FIELDS and cert['schema']=='native-source-guarded-product-bound-v1','invalid native certificate schema/fields')
+    require(type(cert) is dict and set(cert) == FIELDS and cert['schema'] in
+            ('native-source-guarded-product-bound-v1', 'native-source-guarded-product-bound-v2'),
+            'invalid native certificate schema/fields')
+    lattice = cert['schema'] == 'native-source-guarded-product-bound-v2'
+    if lattice and translation_checker is None:
+        base, checker_path, checker_hash = translation_module(None, lattice=True)
+    require(lattice == (checker_hash == LATTICE_TRANSLATION_SHA256),
+            'native certificate schema does not match the selected translation checker')
     require(cert['own_best']==best,'native own M differs from authoritative incumbent')
     require(type(cert['source_hard'])is list and len(cert['source_hard'])<=100000 and all(type(v)is str for v in cert['source_hard']),'invalid native hard AST strings')
     require(type(cert['original_objective'])is str,'invalid native original objective')
@@ -126,7 +138,8 @@ a file input is bound to its original JSON bytes before and after validation.
     native_hard,native_goal=summary(native_filtered);budget.step()
     require(Counter(native_hard)==Counter(source_hard),'native hard ASTs are not the complete authoritative source assertions')
     require(native_goal==source_goal,'native objective AST differs from authoritative source objective')
-    converted=dict(schema='source-guarded-product-bound-v1',source=str(source),source_sha256=source_hash,direction=direction,own_best=best,original_objective=source_goal,used_integer_names=cert['used_integer_names'],used_bool_names=cert['used_bool_names'],monomials=cert['monomials'],cuts=cert['cuts'],query_path=str(query),query_sha256=query_hash,truncations=cert['truncations'])
+    source_schema = 'source-guarded-product-lattice-bound-v1' if lattice else 'source-guarded-product-bound-v1'
+    converted=dict(schema=source_schema,source=str(source),source_sha256=source_hash,direction=direction,own_best=best,original_objective=source_goal,used_integer_names=cert['used_integer_names'],used_bool_names=cert['used_bool_names'],monomials=cert['monomials'],cuts=cert['cuts'],query_path=str(query),query_sha256=query_hash,truncations=cert['truncations'])
     remaining=max_nodes-budget.work;require(remaining>0,'native/source bridge work resource limit')
     resources=dict(max_nodes=remaining,max_bits=max_bits)
     if max_variables is not None:resources['max_variables']=max_variables

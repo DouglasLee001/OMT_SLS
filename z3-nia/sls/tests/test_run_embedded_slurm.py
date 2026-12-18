@@ -248,6 +248,16 @@ class EmbeddedSlurmTests(unittest.TestCase):
         self.assertIs(snapshot.create_snapshot, original_snapshot)
         return args.output, state
 
+    def test_snapshot_uses_matching_search_accounting_reader_and_writer(self):
+        output, state = self.freeze_fixture(case_count=1)
+        for filename in ('run_optimize.py', 'verify_optimize.py', 'report_results.py'):
+            with self.subTest(filename=filename):
+                current = TREE.parent / 'script' / filename
+                relative = 'source/script/' + filename
+                self.assertEqual((output / relative).read_bytes(), current.read_bytes())
+                self.assertEqual(state['snapshot']['files'][relative],
+                                 hashlib.sha256(current.read_bytes()).hexdigest())
+
     def test_cases_per_shard_full_set_preserves_coverage_and_40_parallel(self):
         self.assertTrue(hasattr(self.m.make_parser().parse_args([]), 'cases_per_shard'))
         output, state = self.freeze_fixture(case_count=6310, jobs=40, cases_per_shard=40,

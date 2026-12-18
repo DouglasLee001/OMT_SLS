@@ -28,6 +28,7 @@ Revision History:
 #include "ast/recfun_decl_plugin.h"
 #include "ast/proofs/proof_checker.h"
 #include "ast/ast_util.h"
+#include "ast/arith_decl_plugin.h"
 #include "ast/well_sorted.h"
 #include "model/model_params.hpp"
 #include "model/model.h"
@@ -44,7 +45,9 @@ Revision History:
 #include "smt/smt_model_finder.h"
 #include "smt/smt_parallel.h"
 #include "smt/smt_arith_value.h"
+#include "smt/smt_source_activity.h"
 #include <iostream>
+#include <unordered_map>
 
 namespace smt {
 
@@ -3856,6 +3859,81 @@ namespace smt {
         return r;           
     }
 
+    class source_activity_scores {
+        ast_manager& manager;
+        arith_util arithmetic;
+        scoped_source_activity const& scope;
+        unsigned& visits;
+        std::unordered_map<expr const*, double> cache;
+
+        double weight_of(expr const* e, unsigned depth) {
+            if (auto found = cache.find(e); found != cache.end())
+                return found->second;
+            if (!visits || depth == 64 || !is_app(e))
+                return 0;
+            --visits;
+            double weight = 0;
+            if (is_uninterp_const(e) && (manager.is_bool(e) || arithmetic.is_int(e))) {
+                const auto key = std::make_pair(to_app(e)->get_decl()->get_name().str(), arithmetic.is_int(e));
+                auto found = scope.weights.find(key);
+                if (found != scope.weights.end() && std::isfinite(found->second))
+                    weight = std::max(0., found->second);
+            } else {
+                auto const* term = to_app(e);
+                for (unsigned i = 0; i < term->get_num_args() && visits; ++i)
+                    weight = std::max(weight, weight_of(term->get_arg(i), depth + 1));
+            }
+            cache.emplace(e, weight);
+            return weight;
+        }
+
+    public:
+        source_activity_scores(ast_manager& manager, scoped_source_activity const& scope, unsigned& visits)
+            : manager(manager), arithmetic(manager), scope(scope), visits(visits) {}
+
+        double priority(expr const* atom) {
+            if (!atom || manager.is_and(atom) || manager.is_or(atom) || manager.is_iff(atom)
+                || manager.is_xor(atom) || manager.is_not(atom) || manager.is_implies(atom) || manager.is_ite(atom))
+                return 0;
+            return 0.5 * (weight_of(atom, 0) / scope.maximum);
+        }
+    };
+
+    double source_activity_at_creation(context& ctx, expr const* atom, double current_activity) {
+        auto const* scope = scoped_source_activity::current();
+        if (!scope || !scope->guide_new_atoms || !scope->new_atom_visits)
+            return current_activity;
+        source_activity_scores scores(ctx.get_manager(), *scope, scope->new_atom_visits);
+        const double priority = scores.priority(atom);
+        if (!(priority > 0 && priority > current_activity))
+            return current_activity;
+        ++scope->statistics.newly_promoted;
+        return priority;
+    }
+
+    static void seed_source_activity(context& ctx) {
+        auto const* scope = scoped_source_activity::current();
+        if (!scope)
+            return;
+        ++scope->statistics.searches;
+        unsigned visits = 32768;
+        source_activity_scores scores(ctx.get_manager(), *scope, visits);
+        for (bool_var v = 1; v < ctx.get_num_bool_vars() && visits; ++v) {
+            if ((v % 128 == 0) && ctx.get_cancel_flag())
+                break;
+            if (ctx.get_assignment(v) != l_undef)
+                continue;
+            // A bounded tie-break at the start of the decision queue. Existing
+            // VSIDS history takes precedence when it already exceeds the hint.
+            const double priority = scores.priority(ctx.bool_var2expr(v));
+            if (!(priority > 0 && priority > ctx.get_activity(v)))
+                continue;
+            ctx.set_activity(v, priority);
+            ctx.activity_changed(v, true);
+            ++scope->statistics.promoted;
+        }
+    }
+
     void context::init_search() {
         for (theory* th : m_theory_set) {
             th->init_search_eh();
@@ -3878,6 +3956,7 @@ namespace smt {
         m_final_check_idx              = 0;
         m_phase_default                = false;
         m_case_split_queue             ->init_search_eh();
+        seed_source_activity(*this);
         m_next_progress_sample         = 0;
         m_internal_completed                = l_undef;
         if (m.has_type_vars() && !m_theories.get_plugin(poly_family_id))

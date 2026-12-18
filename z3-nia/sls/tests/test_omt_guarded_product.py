@@ -39,7 +39,7 @@ def main(args):
  if compiled.returncode:
   (output/'verification.json').write_text(json.dumps(receipt,indent=2)+'\n');print(compiled.stderr);return 2
  env=dict(os.environ);env.pop('LD_PRELOAD',None);env['LD_LIBRARY_PATH']=str(loader)
- for mode in(args.mode or(['pure','indexed','resources','parity','generated']if args.real else['pure','indexed','resources','parity'])):
+ for mode in(args.mode or(['pure','indexed','resources','parity','generated','lattice']if args.real else['pure','indexed','resources','parity'])):
   began=time.monotonic();timed_out=False
   try:
    result=subprocess.run([str(executable),mode,str(output/mode),str(library)],text=True,capture_output=True,timeout=6,env=env)
@@ -58,4 +58,4 @@ def main(args):
  receipt.update(executable_sha256=sha(executable),passed=all(r['returncode']==0 for r in receipt['runs']))
  (output/'verification.json').write_text(json.dumps(receipt,indent=2)+'\n');print(json.dumps(receipt['runs'],indent=2));return 0 if receipt['passed']else 1
 if __name__=='__main__':
- p=argparse.ArgumentParser();p.add_argument('--output',required=True);p.add_argument('--real',action='store_true');p.add_argument('--mode',action='append',choices=['pure','indexed','resources','parity','generated']);p.add_argument('--include',default=str(ROOT/'competitor/z3-5.1.0/install/include'));p.add_argument('--library',default=str(ROOT/'z3-nia/logs/research-round2/affine-ray-component/sdk-loader/libz3.so.5.1.0.0'));raise SystemExit(main(p.parse_args()))
+ p=argparse.ArgumentParser();p.add_argument('--output',required=True);p.add_argument('--real',action='store_true');p.add_argument('--mode',action='append',choices=['pure','indexed','resources','parity','generated','lattice']);p.add_argument('--include',default=str(ROOT/'competitor/z3-5.1.0/install/include'));p.add_argument('--library',default=str(ROOT/'z3-nia/logs/research-round2/affine-ray-component/sdk-loader/libz3.so.5.1.0.0'));raise SystemExit(main(p.parse_args()))

@@ -84,16 +84,21 @@ void preflight_outputs(const Options& options,const std::vector<fs::path>& prote
     if(query.empty()&&prove_optimal&&!runtime_input.empty())query=runtime_input+".optimality.smt2";
     add("--optimality-query-output",query);
     if(initial_probe&&!query.empty())add("--initial-z3-after",query+".initial.smt2");
+    auto normalize=[](const fs::path& path){return fs::weakly_canonical(fs::absolute(path));};
+    auto same_file=[](const fs::path& left,const fs::path& right){
+        std::error_code error;
+        return left==right||(fs::equivalent(left,right,error)&&!error);
+    };
+    const auto exported=options.export_path.empty()?fs::path{}:normalize(options.export_path);
     for(const auto& output:outputs) {
-        const auto normalized_output=fs::weakly_canonical(fs::absolute(output.second));
+        const auto normalized_output=normalize(output.second);
         for(const auto& input:protected_inputs) {
             if(input.empty())continue;
-            const auto normalized_input=fs::weakly_canonical(fs::absolute(input));
-            std::error_code error;
-            if(normalized_output==normalized_input||
-               (fs::equivalent(normalized_output,normalized_input,error)&&!error))
+            if(same_file(normalized_output,normalize(input)))
                 throw std::runtime_error(output.first+" conflicts with protected input: "+input.string());
         }
+        if(!exported.empty()&&output.first!="--export-native"&&same_file(normalized_output,exported))
+            throw std::runtime_error(output.first+" conflicts with --export-native: "+options.export_path);
     }
 }
 void export_native(const std::string& target,const fs::path& input,const std::string& native) {
@@ -138,6 +143,10 @@ void help() {
         "--initialize=on retains HEAD's linearized local-search initialization; --initialize=off disables it.\n"
         "Original --timeout, --model-output, --seed, --optimality-* and other NIA flags are preserved.\n"
         "--plain-z3-proof uses default Z3 only on the complete strict query; requires --prove-optimal and no auxiliary proof options.\n"
+        "--smt-improvement uses strict source queries after the first feasible model.\n"
+        "--no-objective-sls skips local objective improvement after feasibility in optimal mode.\n"
+        "--strict-bound-sls uses ordinary feasibility SLS on the strict objective constraint.\n"
+        "--incumbent-search=direct|affine|sparse tries native improvement before a source proof.\n"
         "--optimality-tail caps a balanced wait near the total deadline; requires --optimality-balanced.\n"
         "--advisory-share=FRACTION shares a finite auxiliary prefix of the first proof window; requires 0<FRACTION<1.\n"
         "--optimality-bv-seconds=SECONDS tries native BV for a soft wall budget before default (0 OFF, or [0.001,1200]); requires --prove-optimal.\n"
@@ -147,13 +156,51 @@ void help() {
         "--isolate-exchange-context runs the fallback tactic chain in an isolated Z3 context.\n"
         "--slack-repair enables bounded integer witness compensation proposals in local search.\n"
         "--smt-exchange=backend prepends an unseeded SMT arith2 branch (up to 5 seconds) to the BV/default tactic chain.\n"
+        "--trajectory-ray checks incumbent improvement directions for unboundedness.\n"
+        "--step-domain-ray checks integer half lines through verified incumbents.\n"
+        "--stalled-axis-ray checks integer half lines when the current incumbent stalls in optimal mode.\n"
+        "--trajectory-only-ray omits the standalone direction search at the trigger threshold.\n"
+        "--mixed-trajectory-ray combines two verified improving moves into one checked ray.\n"
+        "--projected-trajectory-ray tests an objective-supported direction after ordinary trajectory checks.\n"
+        "--mask-trajectory-ray searches displacement subsets from a failed clause or objective.\n"
+        "--projected-trajectory-only checks projected displacements without raw or lifted trajectories.\n"
+        "--restore-trajectory-ray restores changes named in failed tail clauses.\n"
+        "--polynomial-trajectory-ray lifts selected equalities along incumbent trajectories.\n"
+        "--affine-face-search proposes joint integer moves preserving affine equalities.\n"
+        "--step-domain-search proposes exact integer jumps over feasible clause intervals.\n"
+        "--polynomial-arc-search proposes joint integer moves along quadratic definitions.\n"
+        "--adaptive-goal-score learns separate hard-constraint and target-gap scales in local search.\n"
+        "--goal-escape-memory deprioritizes failed escapes under the same incumbent.\n"
+        "--coordinate-core uses ordinary coordinate search without the three legacy objective heuristics.\n"
+        "--direct-coordinate-repair keeps primitive moves unprojected after feasibility.\n"
+        "--guarded-step-jumps moves an integer direction into a new Boolean branch.\n"
+        "--objective-neighborhood-repair grows a residual repair scope from hard clauses broken by an objective move.\n"
+        "--goal-initialization constructs candidates from unconditional constraints near the objective.\n"
+        "--repair-goal-seed repairs a tentative initial model under its objective level.\n"
+        "--independent-optimize runs standard Z3 Optimize without a local-search objective bound.\n"
+        "--seed-optimize-bound seeds standard Optimize with the verified first proof-window value.\n"
+        "--operator-schedule=round-robin|ucb selects local operator trials.\n"
+        "--objective-frontier retains proved objective bounds and guides subsequent probes.\n"
+        "--certified-gap-proof checks the remaining integer interval after proving a source objective bound.\n"
+        "--conditional-objective-bound uses verified conditional source bounds in local improvement.\n"
+        "--source-projection-proof refines a sound source projection before finite optimality checking.\n"
+        "--integer-budget-proof bounds products over fixed integer budgets before finite optimality checking.\n"
+        "--quadratic-ellipsoid enumerates a rational ellipsoid for positive definite oriented integer objectives.\n"
+        "--symbolic-cover-proof uses exact finite product links inside a shared integer projection.\n"
+        "--product-threshold-proof lowers isolated product thresholds to integer difference logic.\n"
+        "--product-threshold-witness returns validated improving models from that check.\n"
+        "--optimality-proof-budget=seconds caps cumulative time in dedicated finite proof checks.\n"
+        "--sls-guided-slice prioritizes original assertions using failed improving local moves.\n"
+        "--objective-activity=initial|all biases source-level proof branching using paired local probes.\n"
+        "--axis-projection searches for a stationary assignment along the improving objective axis.\n"
+        "--residue-bound-proof attempts a sound modular refutation of the strict objective window.\n"
         "Use --keep-definitions or --no-preprocess to control AST import.\n"
         "SLS is compiled into this shell and uses its Z3 core; proof workers may fork and resume.\n";
 }
 Options parse(int argc,char* argv[]) {
     Options out;
     const std::set<std::string> valued={"--timeout","--model-output","--seed","--target","--large-target",
-        "--unbounded-threshold","--optimality-stall","--optimality-timeout","--optimality-search-window","--optimality-bv-seconds",
+        "--unbounded-threshold","--optimality-stall","--optimality-timeout","--optimality-proof-budget","--optimality-search-window","--optimality-bv-seconds",
         "--initial-z3-after","--initial-z3-timeout","--optimality-query-output","--initialize",
         "--restart-repair","--equality-protection","--smt-exchange"};
     auto assign_mode=[&](const std::string& value){
@@ -207,8 +254,8 @@ Options parse(int argc,char* argv[]) {
     if(out.mode.empty()&&out.native.empty()&&!out.import_only&&!out.first_solution&&!out.optimize)out.mode="optimal";
     if(!out.mode.empty()) {
         for(const auto& option:out.legacy) {
-            const bool optimal=option=="--prove-optimal"||option=="--plain-z3-proof"||option=="--guarded-product"||prefix(option,"--optimality-")||prefix(option,"--initial-z3-");
-            const bool unbounded=option=="--prove-unbounded"||prefix(option,"--unbounded-threshold=");
+            const bool optimal=option=="--prove-optimal"||option=="--plain-z3-proof"||option=="--guarded-product"||option=="--smt-improvement"||option=="--no-objective-sls"||option=="--residue-bound-proof"||option=="--objective-frontier"||option=="--sls-guided-slice"||option=="--conditional-objective-bound"||option=="--source-projection-proof"||option=="--integer-budget-proof"||option=="--quadratic-ellipsoid"||option=="--symbolic-cover-proof"||option=="--product-threshold-proof"||option=="--product-threshold-witness"||option=="--stalled-axis-ray"||prefix(option,"--objective-activity=")||prefix(option,"--incumbent-search=")||prefix(option,"--optimality-")||prefix(option,"--initial-z3-");
+            const bool unbounded=option=="--prove-unbounded"||option=="--trajectory-ray"||option=="--polynomial-trajectory-ray"||option=="--step-domain-ray"||option=="--projected-trajectory-ray"||option=="--restore-trajectory-ray"||option=="--projected-trajectory-only"||option=="--mask-trajectory-ray"||option=="--axis-projection"||prefix(option,"--unbounded-threshold=");
             if((out.mode=="sls"&&(optimal||unbounded))||(out.mode=="unbounded"&&optimal))
                 throw std::runtime_error("--mode="+out.mode+" conflicts with "+option);
         }

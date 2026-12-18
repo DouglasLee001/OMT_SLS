@@ -25,13 +25,14 @@ struct Fixture {
     Fixture(std::string text):source(std::move(text)){
         z3::optimize parser(context);parser.from_string(source.c_str());hard=parser.assertions();objective=parser.objectives()[0];
     }
-    nia::OmtObjectiveSliceResult run(const std::string& best,bool minimize=true,double seconds=2,const std::string& output={}){
+    nia::OmtObjectiveSliceResult run(const std::string& best,bool minimize=true,double seconds=2,
+                                     const std::string& output={},const nia::OmtSlicePressure& pressure={}){
         if(!output.empty()&&!std::filesystem::exists(output+".source.smt2")){
             auto text=source;
             if(!minimize){auto at=text.find("(minimize");if(at!=std::string::npos)text.replace(at,9,"(maximize");}
             std::ofstream(output+".source.smt2")<<text<<"\n(check-sat)\n";
         }
-        return nia::solve_omt_objective_slice(context,hard,objective,minimize,best,seconds,output);
+        return nia::solve_omt_objective_slice(context,hard,objective,minimize,best,seconds,output,pressure);
     }
     void sat(const nia::OmtObjectiveSliceResult& result,const std::string& best,bool minimize=true){
         check(result.applicable&&result.answer=="sat"&&bool(result.source_model),"full source SAT model is returned: "+result.reason);
@@ -99,6 +100,20 @@ void stable_false_refinement_order(){
     check(result.certificate_json.find("\"selected_indices\":[1,2,0,3,4,5,6,7,8]")!=std::string::npos,
           "up to eight actual false components favor active-variable overlap, then stable source order");
     check(result.refinements==1&&result.selected_assertions==9,"one counterexample adds at most eight violated assertions");
+}
+void pressure_selects_an_original_supporting_assertion(){
+    Fixture f("(declare-const x Int)(declare-const cost Int)(assert (= cost x))(assert (>= x 5))"
+              +padding()+"(minimize cost)");
+    const auto path=certificate();
+    const nia::OmtSlicePressure pressure{{{"x",true},4},{{"pad0",false},100},{{"missing",true},100}};
+    auto result=f.run("5",true,2,path,pressure);
+    f.unsat(result,path);
+    check(result.priority_seed_assertions==1&&result.initial_assertions==2&&result.queries==1,
+          "one integer-symbol hint adds an original bound to the first query and ignores mismatched sorts");
+    check(result.certificate_json.find("\"selected_indices\":[0,1]")!=std::string::npos,
+          "feedback changes source selection only and preserves the replayable proof");
+    auto improving=f.run("6",true,2,{},pressure);
+    f.sat(improving,"6");
 }
 std::string chain_source(unsigned length){
     std::ostringstream source;
@@ -169,7 +184,7 @@ int main(int argc,char** argv){
     else if(only=="chain40")forty_link_chain();
     else {
         check(only=="all","unknown focused test selection");
-        seed_unsat_and_spurious_sat();full_source_sat_and_boolean_components();maximize_and_exact_wide_best();original_nonlinear_source_and_constant_objective();stable_false_refinement_order();
+        seed_unsat_and_spurious_sat();full_source_sat_and_boolean_components();maximize_and_exact_wide_best();original_nonlinear_source_and_constant_objective();stable_false_refinement_order();pressure_selects_an_original_supporting_assertion();
         forty_link_chain();generic_gates_and_limits();deadlines_inputs_and_output_protection();
     }
     if(!failures)std::cout<<"PASS OMT objective slice\n";

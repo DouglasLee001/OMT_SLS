@@ -23,6 +23,10 @@ public:
                    const std::vector<__int128_t>& own_incumbent,
                    const std::string& own_incumbent_exact,unsigned random_seed,
                    const std::string& finite_threshold);
+    // Repair a tentative first model under its own non-strict objective level.
+    // No incumbent or feasibility proof is attributed to the seed itself.
+    OmtBoundRepair(const std::string& original_native_path,const ls_solver& original,
+                   const std::vector<__int128_t>& goal_seed,unsigned random_seed);
     ~OmtBoundRepair();
     OmtBoundRepair(const OmtBoundRepair&)=delete;
     OmtBoundRepair& operator=(const OmtBoundRepair&)=delete;
@@ -53,4 +57,14 @@ bool repair_omt_bound(const std::string& original_native_path,
                       const std::string& incumbent_exact,
                       double budget, unsigned random_seed,
                       std::vector<__int128_t>& result);
+
+// Search for a repair of an improving tentative move. The changed objective
+// coordinates stay fixed while a bounded scope grows from the broken clauses.
+// The caller still has to validate the proposal against the complete formula.
+bool repair_omt_neighborhood(const ls_solver& original,
+                             const std::vector<__int128_t>& proposed,
+                             const std::vector<size_t>& held_coordinates,
+                             const std::vector<size_t>& broken_clauses,
+                             const std::string& objective_level,
+                             double seconds, std::vector<__int128_t>& result);
 }

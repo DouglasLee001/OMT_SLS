@@ -4,6 +4,9 @@ add_library(nia_ls_embedded OBJECT
   frontend/nia_frontend.cpp
   frontend/nia_import.cpp
   src/nia_omt_cutset.cpp
+  src/nia_omt_integer_budget.cpp
+  src/nia_omt_quadratic_ellipsoid.cpp
+  src/nia_omt_incumbent_search.cpp
   src/nia_omt_model_bridge.cpp
   src/nia_omt_objective_slice.cpp
   src/nia_omt_optimality.cpp
@@ -25,6 +28,7 @@ target_compile_definitions(nia_ls_embedded PRIVATE NIA_LS_EMBEDDED)
 target_include_directories(nia_ls_embedded
   PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/frontend"
   PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+          "${PROJECT_SOURCE_DIR}/src"
           "${PROJECT_SOURCE_DIR}/src/api"
           "${PROJECT_SOURCE_DIR}/src/api/c++"
 )

@@ -22,6 +22,7 @@ Revision History:
 #include "ast/ast_ll_pp.h"
 #include "ast/ast_smt2_pp.h"
 #include "smt/smt_model_finder.h"
+#include "smt/smt_source_activity.h"
 #include "ast/for_each_expr.h"
 
 #include <iostream>
@@ -1025,6 +1026,8 @@ namespace smt {
             m_activity[v]      = -((m_random() % 1000) / 1000.0); 
         else
             m_activity[v]      = 0.0;
+        if (m_searching && scoped_source_activity::guides_new_atoms())
+            m_activity[v] = source_activity_at_creation(*this, n, m_activity[v]);
         m_case_split_queue->mk_var_eh(v);
         m_b_internalized_stack.push_back(n);
         m_trail_stack.push_ptr(&m_mk_bool_var_trail);

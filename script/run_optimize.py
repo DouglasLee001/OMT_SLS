@@ -47,7 +47,9 @@ FIELDS = ('filename', 'category', 'suite', 'direction', 'status', 'termination',
           'optimality_balanced',
           'optimality_attempts', 'optimality_seconds', 'optimality_status',
           'time_to_optimality_seconds', 'optimality_proved_value', 'optimality_schedule',
-          'optimality_next_timeout_seconds', 'optimality_sat_models_accepted')
+          'optimality_next_timeout_seconds', 'optimality_sat_models_accepted',
+          'incumbent_search', 'incumbent_search_attempts', 'incumbent_search_seconds',
+          'optimality_proof_budget_seconds')
 
 LARGE_TARGET_MAX = 2**127 - 1
 
@@ -522,6 +524,8 @@ def _optimality_metadata(report, config, best, direction, offset, result, best_t
                 ('optimality_attempts', 'optimality_seconds', 'optimality_status')}
     metadata.update({field: str(report[field]) for field in verifier.OPTIMALITY_ADAPTIVE_FIELDS
                      if field in report})
+    if 'incumbent_search' in report:
+        metadata.update({field: str(report[field]) for field in verifier.OPTIMALITY_SEARCH_FIELDS})
     if 'optimality_search_window_seconds' in report:
         metadata['optimality_search_window_seconds'] = str(report['optimality_search_window_seconds'])
     if claimed and (result['status'] != 'sat'

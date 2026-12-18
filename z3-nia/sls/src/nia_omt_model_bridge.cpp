@@ -74,10 +74,9 @@ const term& get_term(const ls_solver& native, const coff_term& coefficient) {
             "invalid native polynomial term index");
     return native._terms[coefficient.term_idx];
 }
-z3::expr polynomial(const ls_solver& native, __int128_t constant,
-                    const std::vector<coff_term>& coefficients,
-                    const z3::expr_vector& variables, const Budget& budget) {
-    z3::context& context = variables.ctx();
+template <typename Variable>
+z3::expr polynomial(const ls_solver& native, __int128_t constant, const std::vector<coff_term>& coefficients,
+                    z3::context& context, Variable variable, const Budget& budget) {
     z3::expr value = context.int_val(format_omt_integer(constant).c_str());
     for (const auto& coefficient : coefficients) {
         budget.check();
@@ -85,11 +84,16 @@ z3::expr polynomial(const ls_solver& native, __int128_t constant,
         z3::expr product = context.int_val(format_omt_integer(coefficient.coff).c_str());
         for (const auto& factor : get_term(native, coefficient).var_epxs) {
             check_factor(native, factor);
-            product = product * power(variables[factor.var_index], unsigned(factor.exponent), budget);
+            product = product * power(variable(factor.var_index), unsigned(factor.exponent), budget);
         }
         value = value + product;
     }
     return value;
+}
+z3::expr polynomial(const ls_solver& native, __int128_t constant, const std::vector<coff_term>& coefficients,
+                    const z3::expr_vector& variables, const Budget& budget) {
+    return polynomial(native, constant, coefficients, variables.ctx(),
+                      [&](int index) { return variables[index]; }, budget);
 }
 size_t literal_index(const ls_solver& native, int signed_id) {
     require(signed_id != 0 && signed_id != INT_MIN, "invalid native signed literal");
@@ -163,6 +167,45 @@ bool truth(const ls_solver& native, int signed_id, const std::vector<mpz_class>&
 }
 }
 
+std::vector<std::pair<int, z3::expr>> translate_omt_source_guards(
+    const ls_solver& native, const z3::expr_vector& original_hard, const z3::expr& original_objective,
+    const std::vector<int>& literals, double seconds) {
+    Budget budget(seconds);
+    std::vector<std::pair<int, z3::expr>> guards;
+    try {
+        budget.check();
+        require(native.omt_loaded && native._num_vars <= native._vars.size(),
+                "guard translation requires a loaded native instance");
+        std::map<Name, z3::expr> declarations;
+        std::set<unsigned> visited;
+        for (const auto& constraint : original_hard) collect(constraint, declarations, visited, budget);
+        collect(original_objective, declarations, visited, budget);
+        auto variable = [&](int index) {
+            const auto found = declarations.find(Name(native._vars[index].var_name, true));
+            require(found != declarations.end(), "guard variable has no source interpretation");
+            return found->second;
+        };
+        std::set<int> seen;
+        for (const int id : literals) {
+            budget.check();
+            if (!seen.insert(id).second) continue;
+            try {
+                const auto& literal = native._lits[literal_index(native, id)];
+                if (!literal.is_nia_lit || literal.coff_terms.empty()) continue;
+                const auto value = polynomial(native, literal.key, literal.coff_terms,
+                                              original_hard.ctx(), variable, budget);
+                const auto positive = literal.is_equal ? value == 0 : value <= 0;
+                guards.emplace_back(id, id > 0 ? positive : !positive);
+            } catch (const Rejected&) {
+                // A condition involving a preprocessing auxiliary is not a source assumption.
+            }
+        }
+    } catch (const Expired&) {
+        return {};
+    }
+    return guards;
+}
+
 OmtModelBridgeResult restore_omt_native_model(
     const ls_solver& native, const z3::model& original_model,
     const z3::expr_vector& original_hard, const z3::expr& original_objective,
@@ -195,6 +238,7 @@ OmtModelBridgeResult restore_omt_native_model(
         collect(original_objective, declarations, visited, budget);
         const auto source_value = original_model.eval(original_objective, true);
         const mpz_class expected(integer_text(source_value));
+        result.source_validated = true;
         z3::solver completion(context);
         z3::expr_vector variables(context);
         for (size_t i = 0; i < native._num_vars; ++i) {

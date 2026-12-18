@@ -1,13 +1,22 @@
 #include "nia_omt_optimality.h"
+#include "nia_omt_incumbent_search.h"
 #include "nia_ls.h"
 #include "nia_omt_input.h"
 #include "nia_omt_model_bridge.h"
 #include "nia_omt_cutset.h"
+#include "nia_omt_integer_budget.h"
+#include "nia_omt_quadratic_ellipsoid.h"
+#include "nia_omt_residue_bound.h"
 #include "nia_omt_objective_slice.h"
 #include "nia_omt_guarded_product.h"
+#include "nia_omt_objective_projection.h"
+#ifdef NIA_LS_EMBEDDED
+#include "smt/smt_source_activity.h"
+#endif
 #include <gmpxx.h>
 #include <z3++.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cctype>
@@ -25,7 +34,10 @@
 #include <iostream>
 #include <cerrno>
 #include <cstdint>
+#include <cstring>
 #include <csignal>
+#include <new>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -33,7 +45,10 @@
 namespace nia {
 namespace {
 using Clock = std::chrono::steady_clock;
-enum class QueryMode { strict_improvement, feasibility };
+enum class QueryMode { strict_improvement, feasibility, independent_optimization, guarded_improvement,
+                       projected_improvement, integer_budget_improvement, quadratic_improvement,
+                       symbolic_cover_improvement, product_threshold_improvement, product_threshold_witness };
+constexpr size_t max_guard_literals = 6;
 struct Expired {};
 struct Budget {
     Clock::time_point start = Clock::now();
@@ -203,11 +218,14 @@ void exact_integer(const std::string& value) {
         if (value[at] < '0' || value[at] > '9')
             throw std::runtime_error("incumbent must be an exact decimal integer");
 }
-void save_query(const std::string& output, const std::string& source, const std::string& text) {
+void check_query_output(const std::string& output, const std::string& source) {
     if (output.empty()) throw std::runtime_error("proof query output path is required");
     std::error_code error;
     if (std::filesystem::equivalent(output, source, error) && !error)
         throw std::runtime_error("proof query output would overwrite original source");
+}
+void save_query(const std::string& output, const std::string& source, const std::string& text) {
+    check_query_output(output, source);
     std::ofstream file(output, std::ios::binary | std::ios::trunc);
     if (!file) throw std::runtime_error("cannot write proof query: " + output);
     file << text;
@@ -224,6 +242,233 @@ void report_queries(int fd, unsigned queries) {
     if (pwrite(fd, &value, sizeof(value), 0) != sizeof(value))
         throw std::runtime_error("cannot record optimality worker progress");
 }
+bool recover_source_candidate(OmtOptimalityResult& result, const ls_solver& solver, const z3::model& model,
+                              const z3::expr_vector& assertions, const z3::expr& objective,
+                              const Budget& budget, const std::string& strict_bound = {}) {
+    const auto value = model.eval(objective, true);
+    if (!value.is_int() || !value.is_numeral()) {
+        result.reason = "SAT original objective did not evaluate to an exact integer";
+        return false;
+    }
+    result.candidate_value = Z3_get_numeral_string(value.ctx(), value);
+    exact_integer(result.candidate_value);
+    if (!strict_bound.empty()) {
+        const mpz_class candidate(result.candidate_value, 10), incumbent(strict_bound, 10);
+        const bool improves = solver.omt_direction == "min" ? candidate < incumbent : candidate > incumbent;
+        if (!improves) {
+            result.reason = "SAT original objective is not a strict improvement";
+            return false;
+        }
+    }
+    // The parent pauses the entire worker, including exact model restoration.
+    const double remaining = budget.remaining();
+    const double bridge_budget = std::isfinite(remaining) ? remaining : std::numeric_limits<double>::max();
+    const auto bridge = restore_omt_native_model(solver, model, assertions, objective, bridge_budget);
+    if (!bridge.imported || bridge.assignment.size() != solver._num_vars
+        || bridge.objective != result.candidate_value) {
+        result.reason = "SAT native candidate recovery " + bridge.status + ": "
+            + (bridge.reason.empty() ? "no complete objective-consistent assignment" : bridge.reason);
+        return bridge.source_validated;
+    }
+    result.candidate_available = true;
+    result.candidate = bridge.assignment;
+    result.candidate_value = bridge.objective;
+    return true;
+}
+void save_atomic_query(const std::string& output, const std::string& source,
+                       const std::string& contents, const Budget& budget) {
+    check_query_output(output, source);
+    const auto pattern = output + ".pending-XXXXXX";
+    std::vector<char> temporary(pattern.begin(), pattern.end());
+    temporary.push_back('\0');
+    int file = mkstemp(temporary.data());
+    if (file < 0) throw std::runtime_error("cannot stage proof query: " + output);
+    try {
+        size_t offset = 0;
+        while (offset < contents.size()) {
+            budget.check();
+            const auto count = write(file, contents.data() + offset, std::min<size_t>(65536, contents.size() - offset));
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) throw std::runtime_error("cannot write proof query: " + output);
+            offset += size_t(count);
+        }
+        const int status = close(file);
+        file = -1;
+        if (status != 0) throw std::runtime_error("cannot finish proof query: " + output);
+        budget.check();
+        std::filesystem::rename(temporary.data(), output);
+    } catch (...) {
+        if (file >= 0) close(file);
+        unlink(temporary.data());
+        throw;
+    }
+}
+void check_quadratic_ellipsoid(OmtOptimalityResult& result, const ls_solver& solver,
+                              const z3::expr_vector& hard, const z3::expr& objective,
+                              const std::string& best, const std::vector<__int128_t>& native_anchor,
+                              const Budget& budget, const std::string& output) {
+    if (native_anchor.size() != solver._num_vars)
+        throw std::invalid_argument("quadratic enumeration needs the complete native incumbent");
+    std::map<std::string, std::string> anchor;
+    for (size_t v = 0; v < native_anchor.size(); ++v) {
+        budget.check();
+        const auto& variable = solver._vars[v];
+        if (variable.is_nia) anchor.emplace(variable.var_name, format_omt_integer(native_anchor[v]));
+    }
+    const double remaining = budget.remaining();
+    const bool minimize = solver.omt_direction == "min";
+    const auto closure = solve_omt_quadratic_ellipsoid(hard, objective, minimize, best,
+        remaining - std::min(.10, remaining*.20), anchor);
+    budget.check();
+    result.reason = closure.reason;
+    if (!closure.applicable) {
+        result.status = closure.budget_exhausted ? "budget" : "unsupported";
+        return;
+    }
+    result.status = closure.budget_exhausted ? "budget" : "unknown";
+    if (closure.model) {
+        if (!recover_source_candidate(result, solver, *closure.model, hard, objective, budget, best)
+            || !result.candidate_available || result.candidate_value != closure.value) {
+            result.status = "unknown";
+            result.candidate_available = false;
+            result.candidate.clear();
+            if (result.reason.empty()) result.reason = "quadratic source candidate could not be restored";
+            return;
+        }
+        result.status = "sat";
+    }
+    if (!closure.exhausted) return;
+    if (!closure.model && closure.value != best)
+        throw std::logic_error("quadratic closure changed the bound without a source model");
+    if (!closure.model && !closure.incumbent_validated) {
+        result.reason = "quadratic closure lacks a source witness for the incumbent";
+        return;
+    }
+    if (!output.empty()) {
+        using guarded_product_detail::quoted;
+        z3::solver query(objective.ctx());
+        query.add(hard);
+        const auto bound = objective.ctx().int_val(closure.value.c_str());
+        query.add(minimize ? objective < bound : objective > bound);
+        // Publish the certificate and its matching strict source query together.
+        const auto certificate = "; omt-quadratic-ellipsoid {\"schema\":\"omt-quadratic-ellipsoid-certificate-v1\""
+            ",\"direction\":" + quoted(solver.omt_direction) + ",\"starting_value\":" + quoted(best)
+            + ",\"incumbent\":" + quoted(closure.value) + ",\"mapping\":" + closure.certificate + "}\n";
+        try {
+            save_atomic_query(output, solver.omt_source, certificate + query.to_smt2(), budget);
+        } catch (const std::exception& error) {
+            result.reason = std::string("quadratic proof output: ") + error.what();
+            if (!result.candidate_available) result.status = "error";
+            return;
+        }
+    }
+    budget.check();
+    result.proved = true;
+    result.status = "proved";
+    result.reason = "quadratic_ellipsoid nodes=" + std::to_string(closure.nodes)
+        + " affine_prunes=" + std::to_string(closure.affine_prunes);
+}
+void check_independent_optimization(OmtOptimalityResult& result, const ls_solver& solver,
+                                    const z3::expr_vector& assertions, const z3::expr& objective,
+                                    const std::string& incumbent, const Budget& budget,
+                                    const std::string& output, int progress_fd) {
+    auto& context = objective.ctx();
+    z3::optimize optimizer(context);
+    optimizer.add(assertions);
+    if (!incumbent.empty()) {
+        exact_integer(incumbent);
+        const auto bound = context.int_val(incumbent.c_str());
+        optimizer.add(solver.omt_direction == "min" ? objective <= bound : objective >= bound);
+    }
+    const auto handle = solver.omt_direction == "min" ? optimizer.minimize(objective) : optimizer.maximize(objective);
+    std::ostringstream input;
+    input << optimizer;
+    save_query(output, solver.omt_source, input.str());
+    budget.check();
+    result.queries = 1;
+    report_queries(progress_fd, result.queries);
+    const auto answer = optimizer.check();
+    budget.check();
+    if (answer == z3::unsat) {
+        result.status = "unsat";
+        return;
+    }
+    result.status = answer == z3::sat ? "sat" : "unknown";
+    if (answer == z3::unknown)
+        result.reason = Z3_optimize_get_reason_unknown(context, optimizer);
+    try {
+        const bool source_validated = recover_source_candidate(
+            result, solver, optimizer.get_model(), assertions, objective, budget);
+        if (result.candidate_available)
+            result.status = "sat"; // A validated model remains useful after an undecided check.
+        if (answer != z3::sat || !source_validated) return;
+        const auto lower = optimizer.lower(handle), upper = optimizer.upper(handle);
+        if (lower.is_int() && upper.is_int() && lower.is_numeral() && upper.is_numeral()
+            && result.candidate_value == Z3_get_numeral_string(context, lower)
+            && result.candidate_value == Z3_get_numeral_string(context, upper)) {
+            result.proved = true;
+            result.status = "proved";
+            result.reason = "independent Optimize returned matching finite bounds";
+        }
+    } catch (const std::exception& error) {
+        result.reason = std::string("independent Optimize model or bound recovery: ") + error.what();
+    }
+}
+void check_guarded_improvement(OmtOptimalityResult& result, z3::solver& query, const ls_solver& solver,
+                               const z3::expr_vector& hard, const z3::expr& objective,
+                               const std::vector<int>& literals, const std::string& output,
+                               const Budget& budget, int progress_fd) {
+    const auto guards = translate_omt_source_guards(solver, hard, objective, literals, budget.remaining());
+    budget.check();
+    if (guards.empty()) {
+        result.status = "unsupported";
+        result.reason = "no original arithmetic conditions are available";
+        return;
+    }
+
+    auto& context = query.ctx();
+    z3::expr_vector assumptions(context);
+    query.push();
+    for (const auto& [id, guard] : guards) {
+        budget.check();
+        z3::expr label(context, Z3_mk_fresh_const(context, "omt-guard", context.bool_sort()));
+        assumptions.push_back(label);
+        query.add(z3::implies(label, guard));
+    }
+    const double milliseconds = std::floor(budget.remaining() * 1000);
+    if (milliseconds < 1) throw Expired{};
+    query.set("timeout", unsigned(std::min(milliseconds, double(std::numeric_limits<unsigned>::max()))));
+    ++result.queries;
+    report_queries(progress_fd, result.queries);
+    const auto answer = query.check(assumptions);
+    budget.check();
+    if (answer != z3::unsat) {
+        result.status = answer == z3::sat ? "sat" : "unknown";
+        if (answer == z3::unknown) result.reason = query.reason_unknown();
+        return;
+    }
+
+    const auto core = query.unsat_core();
+    query.pop();
+    std::vector<int> condition;
+    for (unsigned i = 0; i < assumptions.size(); ++i) {
+        for (const auto& label : core) {
+            if (!z3::eq(label, assumptions[i])) continue;
+            condition.push_back(guards[i].first);
+            query.add(guards[i].second);
+            break;
+        }
+    }
+    if (condition.empty() || condition.size() != core.size()) {
+        result.reason = "no nonempty mapped condition was returned";
+        return;
+    }
+    if (!output.empty()) save_query(output, solver.omt_source, query.to_smt2());
+    budget.check();
+    result.status = "guard_bound";
+    result.guard_literals = std::move(condition);
+}
+
 OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
                              const Budget& budget, const std::string& query_output, int progress_fd,
                              QueryMode mode, bool finite_cutset = false,
@@ -232,7 +477,12 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
                              bool objective_slice = false, double objective_slice_budget_seconds = 2.0,
                              double advisory_share = 0, double initial_window = 0,
                              double bv_seconds = 0, bool guarded_product = false,
-                             bool plain_z3_proof = false) {
+                             bool plain_z3_proof = false, bool residue_bound_proof = false,
+                             const OmtSlicePressure& slice_pressure = {},
+                             const OmtCertifiedBound& certified_bound = {},
+                             const std::vector<int>& guard_literals = {},
+                             const OmtBranchActivity& branch_activity = {},
+                             const std::vector<__int128_t>* quadratic_anchor = nullptr) {
     OmtOptimalityResult result;
     // Created only for an enabled new worker, before common source setup. The
     // main budget remains independent; prefix expiry must fall through to the
@@ -266,11 +516,15 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
         budget.check();
         if (plain_z3_proof && (finite_cutset || smt_exchange
             || isolate_context || objective_slice || objective_slice_budget_seconds != 2.0 || advisory_share != 0
-            || bv_seconds != 0 || guarded_product))
+            || bv_seconds != 0 || guarded_product || residue_bound_proof))
             throw std::invalid_argument("plain Z3 proof conflicts with auxiliary proof options");
         if (!solver.omt_loaded || (solver.omt_direction != "min" && solver.omt_direction != "max"))
             throw std::runtime_error("missing native optimization metadata");
-        if (mode == QueryMode::strict_improvement) exact_integer(best);
+        const bool strict_query = mode == QueryMode::strict_improvement || mode == QueryMode::guarded_improvement
+                               || mode == QueryMode::projected_improvement || mode == QueryMode::integer_budget_improvement
+                               || mode == QueryMode::quadratic_improvement || mode == QueryMode::symbolic_cover_improvement
+                               || mode == QueryMode::product_threshold_improvement || mode == QueryMode::product_threshold_witness;
+        if (strict_query) exact_integer(best);
         auto original = read_source(solver.omt_source, budget);
         auto filtered = safe_query_source(solver, original, budget);
         budget.check();
@@ -282,6 +536,19 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
             const auto objectives = parser.objectives();
             if (objectives.size() != 1 || !objectives[0].is_int())
                 throw std::runtime_error("original source must have one integer objective");
+            if (mode == QueryMode::independent_optimization) {
+                check_independent_optimization(result, solver, parser.assertions(), objectives[0], best, budget,
+                                               query_output, progress_fd);
+                result.seconds = budget.elapsed();
+                return result;
+            }
+            if (mode == QueryMode::quadratic_improvement) {
+                if (!quadratic_anchor) throw std::invalid_argument("missing quadratic incumbent");
+                check_quadratic_ellipsoid(result, solver, parser.assertions(), objectives[0], best,
+                                          *quadratic_anchor, budget, query_output);
+                result.seconds = budget.elapsed();
+                return result;
+            }
             unsigned bv_milliseconds = 0;
             if (!plain_z3_proof && mode == QueryMode::strict_improvement && bv_seconds > 0) {
                 // Zero disables Z3's timer. Accepted positive values must never
@@ -294,6 +561,21 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
             std::unique_ptr<z3::model> cutset_model;
             std::string source_unknown_reason;
             auto check_source = [&]() {
+                auto solve = [&](z3::solver& backend) {
+#ifdef NIA_LS_EMBEDDED
+                    if (!branch_activity.weights.empty()) {
+                        smt::source_activity_statistics stats;
+                        smt::scoped_source_activity scope(branch_activity.weights, stats,
+                                                          branch_activity.guide_new_atoms);
+                        const auto answer = backend.check();
+                        std::cerr << "omt_source_activity variables=" << branch_activity.weights.size()
+                                  << " searches=" << stats.searches << " initial=" << stats.promoted
+                                  << " new=" << stats.newly_promoted << '\n';
+                        return answer;
+                    }
+#endif
+                    return backend.check();
+                };
                 log_prefix("enter", "tactic_chain");
                 // One public check owns the whole sequential portfolio. Each
                 // undecided branch must fail so or_else restores the original
@@ -349,7 +631,7 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
                     }
                     budget.check();
                     log_chain("check"); std::cerr << '\n';
-                    answer = selected.check();
+                    answer = solve(selected);
                     if (answer == z3::sat) {
                         auto model = selected.get_model();
                         cutset_model = auxiliary
@@ -367,20 +649,161 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
                             double(std::numeric_limits<unsigned>::max()))));
                     }
                     log_chain("check"); std::cerr << '\n';
-                    answer = query.check();
+                    answer = solve(query);
                     if (answer == z3::unknown) source_unknown_reason = query.reason_unknown();
                 }
                 log_chain("result"); std::cerr << " answer=" << answer << '\n';
                 return answer;
             };
             query.add(parser.assertions()); // Full original Boolean/arithmetic hard formula.
-            if (mode == QueryMode::strict_improvement) {
+            if (strict_query) {
                 const auto bound = context.int_val(best.c_str());
                 query.add(solver.omt_direction == "min" ? objectives[0] < bound : objectives[0] > bound);
+            }
+            if (mode == QueryMode::guarded_improvement) {
+                check_guarded_improvement(result, query, solver, parser.assertions(), objectives[0],
+                                          guard_literals, query_output, budget, progress_fd);
+                result.seconds = budget.elapsed();
+                return result;
+            }
+            if (mode == QueryMode::integer_budget_improvement) {
+                const auto closure = refute_omt_integer_budget(parser.assertions(), objectives[0],
+                    solver.omt_direction == "min", best, budget.remaining());
+                budget.check();
+                result.reason = closure.reason;
+                if (closure.proved) {
+                    if (!query_output.empty()) {
+                        using guarded_product_detail::quoted;
+                        const auto strict = query.to_smt2();
+                        const auto certificate_path = query_output + ".integer-budget.json";
+                        const auto pending_path = certificate_path + ".pending-" + std::to_string(getpid());
+                        check_query_output(certificate_path, solver.omt_source);
+                        const auto certificate = "{\"schema\":\"omt-integer-budget-certificate-v1\",\"direction\":"
+                            + quoted(solver.omt_direction) + ",\"incumbent\":" + quoted(best)
+                            + ",\"strict_source_smt2\":" + quoted(strict) + ",\"mapping\":" + closure.certificate + "}\n";
+                        save_query(query_output, solver.omt_source, strict);
+                        save_query(pending_path, solver.omt_source, certificate);
+                        budget.check();
+                        std::filesystem::rename(pending_path, certificate_path);
+                    }
+                    budget.check();
+                    result.proved = true;
+                    result.status = "proved";
+                }
+                result.seconds = budget.elapsed();
+                return result;
+            }
+            if (mode == QueryMode::product_threshold_improvement || mode == QueryMode::product_threshold_witness) {
+                const auto closure=solve_omt_product_threshold(query.assertions(),budget.remaining()-.02,
+                                                              mode == QueryMode::product_threshold_witness);
+                budget.check();
+                result.queries=closure.queries;
+                report_queries(progress_fd,result.queries);
+                result.reason=closure.reason;
+                if (closure.proved) {
+                    using guarded_product_detail::quoted;
+                    if (!query_output.empty()) {
+                        const auto certificate="; omt-product-threshold {\"schema\":\"omt-product-threshold-v1\""
+                            ",\"direction\":"+quoted(solver.omt_direction)+",\"incumbent\":"+quoted(best)
+                            +",\"products\":"+std::to_string(closure.products)+",\"boxes\":"+std::to_string(closure.boxes)
+                            +",\"shifted_products\":"+std::to_string(closure.shifted_products)
+                            +",\"difference_smt2\":"+quoted(closure.script)+"}\n";
+                        save_atomic_query(query_output,solver.omt_source,certificate+query.to_smt2(),budget);
+                    }
+                    budget.check();
+                    result.status="proved";
+                    result.proved=true;
+                    result.reason="product_threshold boxes="+std::to_string(closure.boxes)
+                        +" shifted_products="+std::to_string(closure.shifted_products);
+                } else if (closure.model) {
+                    recover_source_candidate(result,solver,*closure.model,parser.assertions(),
+                                             objectives[0],budget,best);
+                    budget.check();
+                    if (result.candidate_available) {
+                        result.status="sat";
+                        result.reason="product_threshold model restored";
+                    }
+                }
+                result.seconds=budget.elapsed();
+                return result;
+            }
+            if (mode == QueryMode::symbolic_cover_improvement) {
+                const auto closure = refute_omt_symbolic_cover(query.assertions(), budget.remaining()-.02);
+                budget.check();
+                result.queries = closure.queries;
+                report_queries(progress_fd, result.queries);
+                result.reason = closure.reason;
+                if (closure.proved) {
+                    using guarded_product_detail::quoted;
+                    if (!query_output.empty()) {
+                        const auto certificate = "; omt-symbolic-cover {\"schema\":\"omt-symbolic-cover-v1\""
+                            ",\"direction\":" + quoted(solver.omt_direction) + ",\"incumbent\":" + quoted(best)
+                            + ",\"projection_smt2\":" + quoted(closure.script)
+                            + ",\"mapping\":" + closure.certificate + "}\n";
+                        save_atomic_query(query_output, solver.omt_source, certificate + query.to_smt2(), budget);
+                    }
+                    budget.check();
+                    result.status = "proved";
+                    result.proved = true;
+                    result.reason = "symbolic_cover exact_products=" + std::to_string(closure.exact_products)
+                        + " relaxed_products=" + std::to_string(closure.relaxed_products);
+                }
+                result.seconds = budget.elapsed();
+                return result;
+            }
+            if (mode == QueryMode::projected_improvement) {
+                const auto projected = refute_omt_source_projection(query.assertions(), budget.remaining());
+                budget.check();
+                result.reason = projected.reason;
+                result.queries = projected.queries;
+                report_queries(progress_fd, result.queries);
+                if (projected.proved) {
+                    using guarded_product_detail::quoted;
+                    const auto strict_smt2 = query.to_smt2();
+                    const auto certificate_path = query_output + ".projection.json";
+                    const auto staging_path = certificate_path + ".pending-" + std::to_string(getpid());
+                    check_query_output(certificate_path, solver.omt_source);
+                    std::ostringstream certificate;
+                    certificate << "{\"schema\":\"omt-source-projection-certificate-v1\""
+                                << ",\"direction\":" << quoted(solver.omt_direction)
+                                << ",\"incumbent\":" << quoted(best)
+                                << ",\"strict_source_smt2\":" << quoted(strict_smt2)
+                                << ",\"relaxation_smt2\":" << quoted(projected.script)
+                                << ",\"mapping\":" << projected.certificate << "}\n";
+                    budget.check();
+                    save_query(query_output, solver.omt_source, strict_smt2);
+                    save_query(query_output + ".projection.smt2", solver.omt_source, projected.script);
+                    save_query(staging_path, solver.omt_source, certificate.str());
+                    budget.check();
+                    // A killed proof worker cannot leave a partial published certificate.
+                    // An ensuing Optimize attempt may replace query_output independently.
+                    std::filesystem::rename(staging_path, certificate_path);
+                    budget.check();
+                    result.proved = true;
+                    result.status = "proved";
+                }
+                result.seconds = budget.elapsed();
+                return result;
             }
             budget.check();
             const auto smt = query.to_smt2();
             save_query(query_output, solver.omt_source, smt);
+            if (!certified_bound.value.empty()) {
+                if (mode != QueryMode::strict_improvement || certified_bound.proof_query.empty()
+                    || certified_bound.proof_query == query_output
+                    || certified_bound.proof_query == query_output + ".gap.smt2")
+                    throw std::invalid_argument("the objective gap requires a separate source-bound proof");
+                exact_integer(certified_bound.value);
+                const bool minimize = solver.omt_direction == "min";
+                const mpz_class best_integer(best, 10), proved_integer(certified_bound.value, 10);
+                const mpz_class width = minimize ? best_integer - proved_integer : proved_integer - best_integer;
+                if (width < 0)
+                    throw std::logic_error("the incumbent contradicts the certified bound");
+                const auto proved = context.int_val(certified_bound.value.c_str());
+                if (width == 1) query.add(objectives[0] == proved);
+                else query.add(minimize ? objectives[0] >= proved : objectives[0] <= proved);
+                save_query(query_output + ".gap.smt2", solver.omt_source, query.to_smt2());
+            }
             budget.check();
             if (std::isfinite(budget.remaining())) {
                 const double milliseconds = std::floor(budget.remaining() * 1000);
@@ -398,7 +821,33 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
                 std::cerr << "omt_plain_z3_proof backend=default query=full_source\n";
                 answer = query.check();
             } else {
-            if (guarded_product && mode == QueryMode::strict_improvement && prefix_open()) {
+            if (residue_bound_proof && mode == QueryMode::strict_improvement && prefix_open()) {
+                log_prefix("enter", "residue_bound");
+                const auto began = Clock::now();
+                const double allowance = std::min(auxiliary_remaining(), 1.0);
+                if (allowance > 0) {
+                    auto reduced = solve_omt_residue_bound(context, parser.assertions(), objectives[0],
+                                                           solver.omt_direction == "min", best, allowance);
+                    const double elapsed = std::chrono::duration<double>(Clock::now() - began).count();
+                    const bool timely = elapsed < allowance && received_in_time(began, allowance);
+                    log_prefix(timely ? "return" : "late", "residue_bound", allowance);
+                    std::cerr << "omt_residue_bound applicable=" << reduced.applicable
+                              << " answer=" << reduced.answer << " modulus=" << reduced.modulus
+                              << " queries=" << reduced.queries << " seconds=" << elapsed
+                              << " reason=" << reduced.reason << '\n';
+                    budget.check();
+                    if (timely && reduced.applicable && reduced.answer == z3::unsat) {
+                        const std::string certificate = query_output.empty() ? std::string() :
+                            query_output + ".residue." + std::to_string(getpid()) + ".smt2";
+                        save_query(certificate, solver.omt_source, reduced.smt2);
+                        answer = z3::unsat;
+                        cutset_answer = true;
+                        result.reason = "residue_bound modulus=" + std::to_string(reduced.modulus)
+                            + " certificate=" + certificate;
+                    }
+                }
+            }
+            if (!cutset_answer && guarded_product && mode == QueryMode::strict_improvement && prefix_open()) {
                 log_prefix("enter", "guarded_product");
                 const auto began = Clock::now();
                 // Auxiliary Real symbols and tactics never enter the source
@@ -413,7 +862,8 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
                     const auto call_began = Clock::now();
                     const std::string stem = query_output + ".guarded." + std::to_string(getpid());
                     auto lifted = solve_omt_guarded_product(auxiliary, hard, objective,
-                        solver.omt_direction == "min", best, allowance, stem);
+                        solver.omt_direction == "min", best, allowance, stem,
+                        true, OmtGuardedArtifacts::certificate_only);
                     const double elapsed = std::chrono::duration<double>(Clock::now() - call_began).count();
                     const bool timely = elapsed < allowance && received_in_time(call_began, allowance);
                     log_prefix(timely ? "return" : "late", "guarded_product", allowance);
@@ -459,13 +909,15 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
                 if (allowance > 0) {
                     const auto call_began = prefix ? Clock::now() : Clock::time_point{};
                     auto sliced = solve_omt_objective_slice(auxiliary, hard, objective,
-                        solver.omt_direction == "min", best, allowance, certificate);
+                        solver.omt_direction == "min", best, allowance, certificate, slice_pressure);
                     const bool timely = received_in_time(call_began, allowance);
                     log_prefix(timely ? "return" : "late", "source_slice", allowance);
                     std::cerr << "omt_objective_slice applicable=" << sliced.applicable
                               << " answer=" << sliced.answer << " queries=" << sliced.queries
                               << " refinements=" << sliced.refinements
                               << " initial=" << sliced.initial_assertions
+                              << " pressure_symbols=" << slice_pressure.size()
+                              << " priority_seed=" << sliced.priority_seed_assertions
                               << " selected=" << sliced.selected_assertions
                               << " total=" << sliced.total_assertions
                               << " initial_ast=" << sliced.initial_ast_nodes
@@ -497,6 +949,8 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
                 std::cerr << "omt_optimality_cutset applicable=" << covered.applicable
                           << " branches=" << covered.branches << " answer=" << covered.answer
                           << " reason=" << covered.reason << '\n';
+                if (covered.guard_splits)
+                    std::cerr << "omt_optimality_guard_splits count=" << covered.guard_splits << '\n';
                 budget.check();
                 if (timely && covered.applicable && (covered.answer == z3::unsat
                     || (covered.answer == z3::sat && covered.model))) {
@@ -516,6 +970,11 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
             if (answer == z3::unsat) {
                 result.proved = mode == QueryMode::strict_improvement;
                 result.status = result.proved ? "proved" : "unsat";
+                if (result.proved && !certified_bound.value.empty()) {
+                    if (!result.reason.empty()) result.reason += ' ';
+                    result.reason += "certified_gap bound=" + certified_bound.value
+                        + " lower_proof=" + certified_bound.proof_query + " remainder=" + query_output + ".gap.smt2";
+                }
             }
             else if (answer == z3::sat) {
                 // SAT disproves optimality, but only a recovered and validated
@@ -523,39 +982,7 @@ OmtOptimalityResult run_probe(const ls_solver& solver, const std::string& best,
                 result.status = "sat";
                 try {
                     const auto model = cutset_model ? *cutset_model : query.get_model();
-                    const auto value = model.eval(objectives[0], true);
-                    if (!value.is_int() || !value.is_numeral()) {
-                        result.reason = "SAT original objective did not evaluate to an exact integer";
-                    } else {
-                        result.candidate_value = Z3_get_numeral_string(context, value);
-                        exact_integer(result.candidate_value);
-                        bool improves = true;
-                        if (mode == QueryMode::strict_improvement) {
-                            const mpz_class objective(result.candidate_value, 10), incumbent(best, 10);
-                            improves = solver.omt_direction == "min"
-                                ? objective < incumbent : objective > incumbent;
-                        }
-                        if (!improves) {
-                            result.reason = "SAT original objective is not a strict improvement";
-                        } else {
-                            // Persistent workers have no internal slice clock:
-                            // the parent pauses/kills them across this entire
-                            // operation, including exact model restoration.
-                            const auto bridge_budget = std::isfinite(budget.remaining())
-                                ? budget.remaining() : std::numeric_limits<double>::max();
-                            const auto bridge = restore_omt_native_model(solver, model, parser.assertions(),
-                                                                        objectives[0], bridge_budget);
-                            if (bridge.imported && bridge.assignment.size() == solver._num_vars
-                                && bridge.objective == result.candidate_value) {
-                                result.candidate_available = true;
-                                result.candidate = bridge.assignment;
-                                result.candidate_value = bridge.objective;
-                            } else {
-                                result.reason = "SAT native candidate recovery " + bridge.status + ": "
-                                    + (bridge.reason.empty() ? "no complete objective-consistent assignment" : bridge.reason);
-                            }
-                        }
-                    }
+                    recover_source_candidate(result, solver, model, parser.assertions(), objectives[0], budget, best);
                 } catch (const z3::exception& error) {
                     result.reason = std::string("SAT native candidate recovery error: ") + error.msg();
                 } catch (const std::exception& error) {
@@ -608,11 +1035,13 @@ public:
 };
 void write_result(int fd, const OmtOptimalityResult& result) {
     std::ostringstream output;
-    output << "NIA_OMT_PROBE 1\n" << result.proved << ' ' << result.queries << ' '
+    output << "NIA_OMT_PROBE 2\n" << result.proved << ' ' << result.queries << ' '
            << std::quoted(result.status) << ' ' << std::quoted(result.reason) << ' '
            << result.candidate_available << ' ' << std::quoted(result.candidate_value) << ' '
            << result.candidate.size() << '\n';
     for (const auto value : result.candidate) output << format_omt_integer(value) << '\n';
+    output << result.guard_literals.size() << '\n';
+    for (const int id : result.guard_literals) output << id << '\n';
     const auto text = output.str();
     size_t written = 0;
     while (written < text.size()) {
@@ -640,7 +1069,7 @@ OmtOptimalityResult read_result(int fd, size_t variables, const Budget& budget) 
     std::string magic;
     unsigned version;
     size_t size;
-    if (!(input >> magic >> version) || magic != "NIA_OMT_PROBE" || version != 1 ||
+    if (!(input >> magic >> version) || magic != "NIA_OMT_PROBE" || version != 2 ||
         !(input >> result.proved >> result.queries >> std::quoted(result.status)
                 >> std::quoted(result.reason) >> result.candidate_available
                 >> std::quoted(result.candidate_value) >> size) || size > variables)
@@ -651,6 +1080,14 @@ OmtOptimalityResult read_result(int fd, size_t variables, const Budget& budget) 
         std::string decimal;
         if (!(input >> decimal) || !parse_omt_integer(decimal, value))
             throw std::runtime_error("invalid native assignment in optimality worker result");
+    }
+    size_t guard_count = 0;
+    if (!(input >> guard_count) || guard_count > max_guard_literals ||
+        (guard_count > 0) != (result.status == "guard_bound") || (guard_count > 0 && result.proved))
+        throw std::runtime_error("invalid conditional bound in optimality worker result");
+    result.guard_literals.resize(guard_count);
+    for (auto& id : result.guard_literals) {
+        if (!(input >> id) || !id) throw std::runtime_error("invalid guard literal in optimality worker result");
     }
     input >> std::ws;
     if (!input.eof() || (result.candidate_available && size != variables) ||
@@ -668,6 +1105,80 @@ void kill_and_reap(pid_t worker) {
 }
 }
 
+OmtIncumbentSearchResult seek_omt_incumbent(
+    const ls_solver& solver, const std::vector<__int128_t>& anchor, const std::string& incumbent,
+    OmtIncumbentSearch method, double seconds) {
+    OmtIncumbentSearchResult result;
+    if (method == OmtIncumbentSearch::disabled || !std::isfinite(seconds) || seconds <= 0 ||
+        !solver.omt_loaded || anchor.size() != solver._num_vars || anchor.empty()) return result;
+
+    struct alignas(__int128_t) Checkpoint {
+        std::atomic<unsigned> slot{0};
+        unsigned queries = 0, neighborhoods = 0;
+    };
+    static_assert(std::atomic<unsigned>::is_always_lock_free, "worker index must be lock-free");
+    if (anchor.size() > (SIZE_MAX - sizeof(Checkpoint)) / (2 * sizeof(__int128_t)))
+        throw std::runtime_error("native incumbent checkpoint is too large");
+    const size_t bytes = anchor.size() * sizeof(__int128_t);
+    const size_t length = sizeof(Checkpoint) + 2 * bytes;
+    Budget budget(seconds);
+    void* address = mmap(nullptr, length, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (address == MAP_FAILED) throw std::runtime_error("cannot allocate native incumbent checkpoint");
+    auto release = [length](void* ptr) { munmap(ptr, length); };
+    const std::unique_ptr<void, decltype(release)> mapping(address, release);
+    auto* checkpoint = new (address) Checkpoint;
+    auto* values = reinterpret_cast<char*>(checkpoint + 1);
+    const pid_t owner = getpid();
+    const pid_t worker = fork();
+    if (worker < 0) throw std::runtime_error("cannot fork native incumbent search");
+    if (worker == 0) {
+        if (prctl(PR_SET_PDEATHSIG, SIGKILL, 0L, 0L, 0L) != 0 || getppid() != owner) _exit(122);
+        try {
+            auto publish = [&](const std::vector<__int128_t>& candidate) {
+                if (candidate.size() != anchor.size() || budget.remaining() <= 0) return;
+                const auto next = checkpoint->slot.load(std::memory_order_relaxed) == 1 ? 2u : 1u;
+                std::memcpy(values + (next - 1) * bytes, candidate.data(), bytes);
+                if (budget.remaining() > 0) checkpoint->slot.store(next, std::memory_order_release);
+            };
+            search_omt_native_incumbent(solver, anchor, incumbent, method, budget.remaining(),
+                                        checkpoint->queries, checkpoint->neighborhoods, publish);
+            _exit(0);
+        } catch (...) { _exit(121); }
+    }
+
+    int status = 0;
+    while (true) {
+        const double remaining = budget.remaining();
+        if (remaining <= 0) {
+            kill_and_reap(worker);
+            result.timed_out = true;
+            break;
+        }
+        const auto waited = waitpid(worker, &status, WNOHANG);
+        if (waited == worker) {
+            if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+                throw std::runtime_error("native incumbent search worker failed");
+            break;
+        }
+        if (waited < 0 && errno == EINTR) continue;
+        if (waited < 0) {
+            kill_and_reap(worker);
+            throw std::runtime_error("cannot wait for native incumbent search");
+        }
+        const timespec pause{0, long(std::min(.001, remaining) * 1e9)};
+        nanosleep(&pause, nullptr);
+    }
+    result.queries = checkpoint->queries;
+    result.neighborhoods = checkpoint->neighborhoods;
+    const auto last = checkpoint->slot.load(std::memory_order_acquire);
+    if (last != 0) {
+        // A killed worker cannot corrupt the previous published candidate.
+        result.candidate.resize(anchor.size());
+        std::memcpy(result.candidate.data(), values + (last - 1) * bytes, bytes);
+    }
+    return result;
+}
+
 static OmtOptimalityResult run_isolated_source_query(const ls_solver& solver, const std::string& best,
                                        double seconds, const std::string& query_output, QueryMode mode,
                                        bool finite_cutset = false,
@@ -675,7 +1186,12 @@ static OmtOptimalityResult run_isolated_source_query(const ls_solver& solver, co
                                        bool isolate_context = false,
                                        bool objective_slice = false, double objective_slice_budget_seconds = 2.0,
                                        double advisory_share = 0, double bv_seconds = 0, bool guarded_product = false,
-                                       bool plain_z3_proof = false) {
+                                       bool plain_z3_proof = false, bool residue_bound_proof = false,
+                                       const OmtSlicePressure& slice_pressure = {},
+                                       const OmtCertifiedBound& certified_bound = {},
+                                       const std::vector<int>& guard_literals = {},
+                                       const OmtBranchActivity& branch_activity = {},
+                                       const std::vector<__int128_t>* quadratic_anchor = nullptr) {
     OmtOptimalityResult result;
     Budget budget(seconds);
     if (!std::isfinite(seconds) || seconds <= 0) {
@@ -713,7 +1229,7 @@ static OmtOptimalityResult run_isolated_source_query(const ls_solver& solver, co
             try {
                 const double initial_window = advisory_share > 0 ? std::max(0., budget.remaining()) : 0;
                 write_result(file->fd, run_probe(solver, best, budget, query_output, file->fd, mode,
-                                                finite_cutset,smt_exchange,isolate_context,objective_slice,objective_slice_budget_seconds,advisory_share,initial_window,bv_seconds,guarded_product,plain_z3_proof));
+                                                finite_cutset,smt_exchange,isolate_context,objective_slice,objective_slice_budget_seconds,advisory_share,initial_window,bv_seconds,guarded_product,plain_z3_proof,residue_bound_proof,slice_pressure,certified_bound,guard_literals,branch_activity,quadratic_anchor));
                 _exit(0);
             } catch (...) { _exit(121); }
         }
@@ -752,11 +1268,12 @@ static OmtOptimalityResult run_isolated_source_query(const ls_solver& solver, co
             result.queries = std::max(result.queries, unsigned(std::min<uint64_t>(queries, 1)));
     }
     result.seconds = budget.elapsed();
-    if (result.seconds >= seconds && (result.proved || result.candidate_available)) {
+    if (result.seconds >= seconds && (result.proved || result.candidate_available || !result.guard_literals.empty())) {
         result.proved = false;
         result.candidate_available = false;
         result.candidate.clear();
         result.candidate_value.clear();
+        result.guard_literals.clear();
         result.status = "budget";
         result.reason = "finite optimality result arrived after its hard wallclock allowance";
     }
@@ -767,9 +1284,12 @@ OmtOptimalityResult prove_omt_optimality(const ls_solver& solver, const std::str
                                        unsigned smt_exchange, bool isolate_context,
                                        bool objective_slice, double objective_slice_budget_seconds,
                                        double advisory_share, double bv_seconds, bool guarded_product,
-                                       bool plain_z3_proof) {
+                                       bool plain_z3_proof, bool residue_bound_proof,
+                                       const OmtSlicePressure& slice_pressure,
+                                       const OmtCertifiedBound& certified_bound,
+                                       const OmtBranchActivity& branch_activity) {
     return run_isolated_source_query(solver, best, seconds, query_output, QueryMode::strict_improvement,
-                                    finite_cutset,smt_exchange,isolate_context,objective_slice,objective_slice_budget_seconds,advisory_share,bv_seconds,guarded_product,plain_z3_proof);
+                                    finite_cutset,smt_exchange,isolate_context,objective_slice,objective_slice_budget_seconds,advisory_share,bv_seconds,guarded_product,plain_z3_proof,residue_bound_proof,slice_pressure,certified_bound,{},branch_activity);
 }
 OmtOptimalityResult find_omt_feasible(const ls_solver& solver, double seconds,
                                      const std::string& query_output) {
@@ -777,13 +1297,51 @@ OmtOptimalityResult find_omt_feasible(const ls_solver& solver, double seconds,
     result.proved = false;
     return result;
 }
+OmtOptimalityResult prove_omt_guard_bound(const ls_solver& solver, const std::string& best,
+                                        const std::vector<int>& literals, double seconds,
+                                        const std::string& query_output) {
+    if (literals.empty() || literals.size() > max_guard_literals) {
+        OmtOptimalityResult result;
+        result.status = "unsupported";
+        result.reason = "condition list must contain one to six signed literals";
+        return result;
+    }
+    return run_isolated_source_query(solver, best, seconds, query_output, QueryMode::guarded_improvement,
+                                    false, 0, false, false, 2, 0, 0, false, false, false, {}, {}, literals);
+}
+OmtOptimalityResult prove_omt_projected_bound(const ls_solver& solver, const std::string& best,
+                                            double seconds, const std::string& query_output) {
+    return run_isolated_source_query(solver, best, seconds, query_output, QueryMode::projected_improvement);
+}
+OmtOptimalityResult prove_omt_integer_budget_bound(const ls_solver& solver, const std::string& best,
+                                                 double seconds, const std::string& query_output) {
+    return run_isolated_source_query(solver, best, seconds, query_output, QueryMode::integer_budget_improvement);
+}
+OmtOptimalityResult prove_omt_symbolic_cover(const ls_solver& solver, const std::string& best,
+                                           double seconds, const std::string& query_output) {
+    return run_isolated_source_query(solver, best, seconds, query_output, QueryMode::symbolic_cover_improvement);
+}
+OmtOptimalityResult check_omt_product_threshold(const ls_solver& solver, const std::string& best,
+                                               double seconds, const std::string& query_output,
+                                               bool recover_model) {
+    const auto mode=recover_model?QueryMode::product_threshold_witness:QueryMode::product_threshold_improvement;
+    return run_isolated_source_query(solver,best,seconds,query_output,mode);
+}
+OmtOptimalityResult prove_omt_quadratic_ellipsoid(const ls_solver& solver, const std::string& best,
+                                               const std::vector<__int128_t>& anchor, double seconds,
+                                               const std::string& query_output) {
+    return run_isolated_source_query(solver, best, seconds, query_output, QueryMode::quadratic_improvement,
+                                     false, 0, false, false, 2, 0, 0, false, false, false, {}, {}, {}, {}, &anchor);
+}
 struct OmtOptimalitySession::Impl {
     const ls_solver& solver;
     bool finite_cutset;
     unsigned smt_exchange;
-    bool isolate_context, objective_slice, guarded_product, plain_z3_proof;
+    bool isolate_context, objective_slice, guarded_product, plain_z3_proof, residue_bound_proof;
+    bool independent_optimize, seed_optimize_bound;
     double objective_slice_budget_seconds, advisory_share, bv_seconds;
     std::string best, query_output;
+    OmtCertifiedBound certified_bound;
     std::unique_ptr<ResultFile> file;
     pid_t worker = -1;
     bool stopped = false, ready = false;
@@ -791,12 +1349,16 @@ struct OmtOptimalitySession::Impl {
     unsigned starts = 0, resumes = 0;
     explicit Impl(const ls_solver& value, bool cutset, unsigned smt,
                            bool isolate, bool slice, double slice_budget, double share, double bv, bool product,
-                           bool plain)
+                           bool plain, bool residue, bool independent, bool seed_bound)
         : solver(value), finite_cutset(cutset), smt_exchange(smt),
-          isolate_context(isolate), objective_slice(slice), guarded_product(product), plain_z3_proof(plain), objective_slice_budget_seconds(slice_budget), advisory_share(share), bv_seconds(bv) {
+          isolate_context(isolate), objective_slice(slice), guarded_product(product), plain_z3_proof(plain),
+          residue_bound_proof(residue), independent_optimize(independent), seed_optimize_bound(seed_bound),
+          objective_slice_budget_seconds(slice_budget), advisory_share(share), bv_seconds(bv) {
         if (smt > 1)
             throw std::invalid_argument("invalid SMT exchange mode: expected 0 or 1");
-        if (plain && (cutset || smt || isolate || slice || slice_budget != 2.0 || share != 0 || bv != 0 || product))
+        if (seed_bound && !independent)
+            throw std::invalid_argument("Optimize bound requires standard Optimize");
+        if (plain && (cutset || smt || isolate || slice || slice_budget != 2.0 || share != 0 || bv != 0 || product || residue))
             throw std::invalid_argument("plain Z3 proof conflicts with auxiliary proof options");
         if (!valid_advisory_share(share))
             throw std::invalid_argument("advisory share must be zero or a finite fraction strictly between zero and one");
@@ -807,7 +1369,7 @@ struct OmtOptimalitySession::Impl {
     void reset() {
         if (worker > 0) kill_and_reap(worker);
         worker = -1; stopped = ready = false;
-        file.reset(); best.clear(); query_output.clear();
+        file.reset(); best.clear(); query_output.clear(); certified_bound = {};
     }
     void completed(int status) {
         worker = -1; stopped = false; ready = true;
@@ -828,18 +1390,25 @@ struct OmtOptimalitySession::Impl {
             if (WIFEXITED(status) || WIFSIGNALED(status)) { completed(status); return; }
         }
     }
-    OmtOptimalityResult run(const std::string& incumbent, double seconds, const std::string& output) {
+    OmtOptimalityResult run(const std::string& incumbent, double seconds, const std::string& output,
+                            const OmtSlicePressure& slice_pressure, const OmtCertifiedBound& proved,
+                            const OmtBranchActivity& branch_activity) {
         OmtOptimalityResult result;
         Budget slice(seconds);
         if (!std::isfinite(seconds) || seconds <= 0) {
             result.status = "budget"; result.seconds = slice.elapsed(); return result;
         }
         try {
-            exact_integer(incumbent);
+            if (!independent_optimize || seed_optimize_bound) exact_integer(incumbent);
+            if (independent_optimize && !proved.value.empty())
+                throw std::invalid_argument("a certified gap requires strict-bound proof search");
             slice.check();
-            if (incumbent != best || output != query_output) reset();
+            if ((!independent_optimize && incumbent != best) || output != query_output || proved != certified_bound)
+                reset();
             if (!file) {
-                best = incumbent; query_output = output;
+                if (!independent_optimize || seed_optimize_bound) best = incumbent;
+                query_output = output;
+                certified_bound = proved;
                 file = std::make_unique<ResultFile>();
                 slice.check();
                 const pid_t owner = getpid();
@@ -857,10 +1426,15 @@ struct OmtOptimalitySession::Impl {
                         // parsing budget. Only the parent's run() allowances
                         // and outer per-instance deadline govern this worker.
                         Budget unlimited(std::numeric_limits<double>::infinity());
-                        const double initial_window = advisory_share > 0 ? std::max(0., slice.remaining()) : 0;
-                        write_result(file->fd, run_probe(solver, incumbent, unlimited, output,
-                                                        file->fd, QueryMode::strict_improvement,
-                                                        finite_cutset,smt_exchange,isolate_context,objective_slice,objective_slice_budget_seconds,advisory_share,initial_window,bv_seconds,guarded_product,plain_z3_proof));
+                        if (independent_optimize) {
+                            write_result(file->fd, run_probe(solver, best, unlimited, output, file->fd,
+                                                            QueryMode::independent_optimization));
+                        } else {
+                            const double initial_window = advisory_share > 0 ? std::max(0., slice.remaining()) : 0;
+                            write_result(file->fd, run_probe(solver, best, unlimited, output,
+                                                            file->fd, QueryMode::strict_improvement,
+                                                            finite_cutset,smt_exchange,isolate_context,objective_slice,objective_slice_budget_seconds,advisory_share,initial_window,bv_seconds,guarded_product,plain_z3_proof,residue_bound_proof,slice_pressure,certified_bound,{},branch_activity));
+                        }
                         _exit(0);
                     } catch (...) { _exit(121); }
                 }
@@ -920,12 +1494,18 @@ struct OmtOptimalitySession::Impl {
 OmtOptimalitySession::OmtOptimalitySession(const ls_solver& solver, bool cutset, unsigned smt,
                                              bool isolate, bool slice, double slice_budget,
                                              double advisory_share, double bv_seconds, bool guarded_product,
-                                             bool plain_z3_proof)
-    : impl_(std::make_unique<Impl>(solver, cutset, smt,isolate,slice,slice_budget,advisory_share,bv_seconds,guarded_product,plain_z3_proof)) {}
+                                             bool plain_z3_proof, bool residue_bound_proof, bool independent_optimize,
+                                             bool seed_optimize_bound)
+    : impl_(std::make_unique<Impl>(solver, cutset, smt,isolate,slice,slice_budget,advisory_share,bv_seconds,
+                                  guarded_product,plain_z3_proof,residue_bound_proof,
+                                  independent_optimize,seed_optimize_bound)) {}
 OmtOptimalitySession::~OmtOptimalitySession() = default;
 OmtOptimalityResult OmtOptimalitySession::run(const std::string& best, double seconds,
-                                             const std::string& output) {
-    return impl_->run(best, seconds, output);
+                                             const std::string& output,
+                                             const OmtSlicePressure& slice_pressure,
+                                             const OmtCertifiedBound& certified_bound,
+                                             const OmtBranchActivity& branch_activity) {
+    return impl_->run(best, seconds, output, slice_pressure, certified_bound, branch_activity);
 }
 void OmtOptimalitySession::reset() { impl_->reset(); }
 unsigned OmtOptimalitySession::starts() const { return impl_->starts; }

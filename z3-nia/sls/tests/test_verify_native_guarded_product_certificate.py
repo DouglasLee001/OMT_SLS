@@ -85,6 +85,70 @@ class NativeGuardedProductCertificateTests(unittest.TestCase):
             with self.subTest(change=change),self.assertRaises(ValueError):self.validate(cert)
         cert=self.fixture();self.query.write_text(self.query.read_text().replace('(check-sat)','(assert false)\n(check-sat)'));cert['actual_query_smt2']=self.query.read_text()
         with self.assertRaises(ValueError):self.validate(cert)
+
+    def lattice_fixture(self, maximize=False):
+        z = self.z3
+        x, g = z.Ints('x g')
+        rx, rg = z.Reals('R_x R_g')
+        lower_atom, upper_atom = 2*x <= 0, 2*x >= 2
+        hard = [z.Or(z.Not(atom), g >= 0) for atom in (lower_atom, upper_atom)]
+        goal = -2*g if maximize else 2*g
+        direction = 'max' if maximize else 'min'
+        source = '(declare-const x Int)(declare-const g Int)'
+        source += ''.join('(assert '+expr.sexpr()+')' for expr in hard)
+        source += ('(maximize ' if maximize else '(minimize ') + goal.sexpr() + ')'
+        self.source.write_text(source)
+        self.source_sha = sha(self.source)
+        lower, upper, bound = -2*rx >= 0, 2*rx-2 >= 0, -2*rg-1 >= 0
+        self.forms = [
+            z.Or(z.Not(lower), rg >= 0), z.Or(z.Not(upper), rg >= 0), bound,
+            z.Implies(z.Not(lower), rx-1 >= 0), z.Implies(z.Not(upper), -rx >= 0),
+            z.Implies(bound, -rg-1 >= 0),
+        ]
+        cert = dict(
+            schema='native-source-guarded-product-bound-v2',
+            source_hard=[expr.sexpr() for expr in hard], original_objective=goal.sexpr(),
+            direction=direction, own_best='0', used_integer_names=['g', 'x'], used_bool_names=[],
+            monomials=[dict(name='R_g', variables=['g']), dict(name='R_x', variables=['x'])],
+            cuts=[
+                dict(kind='lattice_row', atom=lower_atom.sexpr(), polarity=False),
+                dict(kind='lattice_row', atom=upper_atom.sexpr(), polarity=False),
+                dict(kind='lattice_row', atom='@bound', polarity=True),
+            ], query_path=str(self.query), truncations=[],
+        )
+        self.save_lattice_query(cert, self.forms)
+        return cert
+
+    def save_lattice_query(self, cert, forms):
+        solver = self.z3.Solver()
+        solver.add(*forms)
+        self.query.write_text('(set-logic QF_LRA)\n'+solver.to_smt2())
+        cert['actual_query_smt2'] = self.query.read_text()
+
+    def test_lattice_reconstructs_both_negated_guards_and_strict_bound(self):
+        for maximize in (False, True):
+            with self.subTest(maximize=maximize):
+                result = self.validate(self.lattice_fixture(maximize))
+                self.assertEqual(result['cut_count'], 3)
+
+    def test_lattice_rejects_wrong_polarity_rounding_and_schema_downgrade(self):
+        cert = self.lattice_fixture()
+        cert['cuts'][0]['polarity'] = True
+        with self.assertRaises(ValueError):
+            self.validate(cert)
+        cert = self.lattice_fixture()
+        cert['schema'] = 'native-source-guarded-product-bound-v1'
+        with self.assertRaises(ValueError):
+            self.validate(cert)
+        cert = self.lattice_fixture()
+        rg = self.z3.Real('R_g')
+        wrong = self.z3.Implies(-2*rg-1 >= 0, -rg >= 0)
+        self.save_lattice_query(cert, [*self.forms[:-1], wrong])
+        with self.assertRaises(ValueError):
+            self.validate(cert)
+        cert = self.lattice_fixture()
+        with self.assertRaises(TimeoutError):
+            self.validate(cert, deadline=time.monotonic()-1)
     def test_native_expression_injection_unsupported_syntax_and_schema_are_rejected(self):
         for key,value in(('source_hard',['(>= x 0)) (check-sat) (assert false)']),('source_hard',['(= (div 4 2) 2)']),('source_hard',['b']),('original_objective','x) (check-sat)'),('used_bool_names',['b']),('extra',1),('schema','other')):
             cert=self.fixture();cert[key]=value

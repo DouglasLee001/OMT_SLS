@@ -223,5 +223,17 @@ int main() {
     require(!nia::repair_omt_bound(objective_only.path,objective_only.solver,{__int128_t(1)<<40},"1099511627776",1.0,31,result),"legacy int key narrowing rejected");
     require(!nia::repair_omt_bound(minimum.path,minimum.solver,{0,0},"0",1.0,31,result),"infeasible seed rejected");
     require(!nia::repair_omt_bound(minimum.path,minimum.solver,{10,10},"20",0,31,result),"zero budget rejected");
+    Fixture seed_fix("NIA_LS_OMT 1\nSTATUS ready\nSOURCE -\nORIGINAL_OBJECTIVE 78\nDIRECTION max\n"
+        "VARIABLES 2\n0 I 78\n1 I 79\nLITERALS 3\n1 E 0 2\n1 1 0 2\n-1 1 1 1\n"
+        "2 L -4 1\n1 1 0 1\n3 L 0 1\n-1 1 0 1\nCLAUSES 3\n1 1\n1 2\n1 3\n"
+        "OBJECTIVE 0 1\n1 1 0 1\nEND\n",31);
+    nia::OmtBoundRepair goal_seed(seed_fix.path,seed_fix.solver,{4,0},29);
+    require(goal_seed.resume_for(.2,.5,result) && result==std::vector<__int128_t>{4,16},
+            "an infeasible goal seed repairs feasibility without lowering its target");
+    nia::OmtBoundRepair impossible_seed(seed_fix.path,seed_fix.solver,{5,0},29);
+    require(!impossible_seed.resume_for(.02,.03,result) && result.empty(),
+            "an unreachable seed target never becomes a first feasible model");
+    require(seed_fix.solver._num_lits==3 && seed_fix.solver._num_clauses==3,
+            "goal seed repair does not change original constraints");
     std::cout << "native objective bound repair checks passed\n";
 }

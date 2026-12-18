@@ -327,7 +327,10 @@ class Reconstruction:
 def validate_certificate(z3,certificate,deadline=None,expected_source=None,expected_query=None,expected_best=None,*,max_nodes=4000000,max_bits=8192,max_variables=8192):
     """Validate the exact source-bound lifting and actual query, never UNSAT."""
     b=Budget(deadline,max_nodes,max_bits);require(type(max_variables)is int and 0<max_variables<=8192,'invalid variable resource limit');require(type(certificate)is dict and set(certificate)==FIELDS,'invalid certificate fields');c=certificate
-    require(c['schema']in('source-guarded-product-bound-v1','source-guarded-product-bound-v2'),'unsupported certificate schema')
+    require(c['schema'] in ('source-guarded-product-bound-v1',
+                            'source-guarded-product-bound-v2',
+                            'source-guarded-product-lattice-bound-v1'),
+            'unsupported certificate schema')
     for key in('source','query_path'):require(type(c[key])is str and Path(c[key]).is_absolute(),'source/query path must be absolute')
     source,query=Path(c['source']),Path(c['query_path']);require(source.is_file()and query.is_file()and source.resolve()!=query.resolve(),'invalid source/query files')
     if expected_source is not None:require(source.resolve()==Path(expected_source).resolve(),'source path identity mismatch')
@@ -379,6 +382,31 @@ def validate_certificate(z3,certificate,deadline=None,expected_source=None,expec
             product=r.poly.multiply(equation,{multiplier:Fraction(1)},3,'cut degree exceeds3');target=r.atom('eq',product)
         elif cut['kind']=='nonnegative_product':
             require(set(cut)=={'kind','left','right'},'invalid nonnegative-product fields');left,lg=fact(cut['left']);right,rg=fact(cut['right']);require(min(r.poly.degree(left),r.poly.degree(right))<=1,'at least one product factor must be linear');product=r.poly.multiply(left,right,3,'product degree exceeds3');guard=combine('and',[lg,rg]);target=r.atom('ge',product)
+        elif cut['kind'] == 'lattice_row':
+            require(c['schema'] == 'source-guarded-product-lattice-bound-v1',
+                    'lattice row requires the lattice schema')
+            require(set(cut) == {'kind', 'atom', 'polarity'}, 'invalid lattice-row fields')
+            require(cut['atom'] != '@bound' or cut['polarity'] is True,
+                    'the strict-bound lattice row must be positive')
+            row, guard = fact({'atom': cut['atom'], 'polarity': cut['polarity']})
+            divisor = 0
+            for monomial, coefficient in row.items():
+                b.step()
+                require(coefficient.denominator == 1, 'lattice row is not integral')
+                if monomial:
+                    divisor = math.gcd(divisor, coefficient.numerator)
+            require(divisor > 1, 'lattice row has no nontrivial coefficient gcd')
+            constant = row.get((), Fraction(0)).numerator
+            require(not cut['polarity'] or constant % divisor != 0,
+                    'positive lattice row must tighten the real threshold')
+            # fact() reconstructs the signed half-space, including the unit
+            # shift for an integer complement, before any division.
+            product = {
+                monomial: b.value(coefficient.numerator // divisor)
+                for monomial, coefficient in row.items()
+                if coefficient.numerator // divisor
+            }
+            target = r.atom('ge', product)
         else:raise ValueError('unsupported cut ledger kind')
         covered(product);expected.append(combine('or',[negate(guard),target]))
     filtered_query,declarations=query_text(raw_query.decode('utf-8'),mapping,b);r.declared_query=declarations

@@ -229,11 +229,99 @@ static void generated(const std::filesystem::path& output){
     }
     require_test(actual_checks==4&&optimize_checks==0&&model_requests==0,"unexpected generated check/model count");save(output/"checks.json","{\"actual_checks\":4,\"optimize_checks\":0,\"model_requests\":0,\"nominal_check_seconds\":1.6,\"parent_hard_seconds\":6,\"large_source_used_ints\":306}\n");
 }
+static void lattice(const std::filesystem::path& output) {
+    z3::context context;
+    auto x = context.int_const("x");
+    auto y = context.int_const("y");
+    auto g = context.int_const("g");
+    const auto polynomial = -6 * x * x + 4 * y;
+    z3::expr_vector comparisons(context);
+    comparisons.push_back(polynomial < -3);
+    comparisons.push_back(polynomial <= -3);
+    comparisons.push_back(polynomial > -3);
+    comparisons.push_back(polynomial >= -3);
+    gp::Budget rows_budget(1.0);
+    gp::Source source(rows_budget);
+    source.parse(comparisons, 2 * g);
+    const auto objective_bound = gp::bound(source.polynomials.at((2 * g).id()), true, 0);
+    auto closure = gp::select(source, objective_bound, rows_budget);
+    gp::append_lattice_rows(source, objective_bound, closure, rows_budget);
+    require_test(closure.lattice_rows.size() == 7, "lattice polarity or strict-bound row missing");
+    for (const auto& row : closure.lattice_rows) {
+        for (int xv = -4; xv <= 4; ++xv) {
+            for (int yv = -4; yv <= 4; ++yv) {
+                const int original = -6 * xv * xv + 4 * yv;
+                bool truth = false;
+                if (row.atom == source.atoms.size()) {
+                    truth = 2 * yv < 0;
+                } else {
+                    switch (source.atoms[row.atom].relation) {
+                        case Z3_OP_LT: truth = original < -3; break;
+                        case Z3_OP_LE: truth = original <= -3; break;
+                        case Z3_OP_GT: truth = original > -3; break;
+                        case Z3_OP_GE: truth = original >= -3; break;
+                        default: throw std::runtime_error("unexpected lattice comparison");
+                    }
+                }
+                mpz_class evaluated;
+                for (const auto& [monomial, coefficient] : row.rounded) {
+                    mpz_class value = coefficient;
+                    for (const auto& variable : monomial) value *= variable == "x" ? xv : yv;
+                    evaluated += value;
+                }
+                require_test((evaluated >= 0) == (truth == row.positive),
+                    "lattice rounding changed an integer comparison or its complement");
+            }
+        }
+    }
+
+    z3::expr_vector hard(context);
+    hard.push_back(!(2 * x <= 0) || g >= 0);
+    hard.push_back(!(2 * x >= 2) || g >= 0);
+
+    const auto negative = solve_omt_guarded_product(
+        context, hard, g, true, "0", 1.0, (output / "negative").string());
+    require_test(negative.queries == 1, "negated lattice rows must reach the proof query");
+    require_test(negative.answer == z3::unsat, "negated lattice rows left a spurious real interval");
+    const auto legacy = solve_omt_guarded_product(
+        context, hard, g, true, "0", 1.0, (output / "legacy").string(), false);
+    require_test(legacy.answer == z3::sat && legacy.cuts == 0,
+        "legacy relaxation failed to retain its satisfiable fractional interval");
+
+    z3::expr_vector positive(context);
+    positive.push_back(2 * x >= 1 || g >= 0);
+    positive.push_back(2 * x <= 1);
+    const auto rounded = solve_omt_guarded_product(
+        context, positive, -g, false, "0", 1.0, (output / "positive").string());
+    require_test(rounded.answer == z3::unsat, "positive lattice rows did not round through maximization");
+
+    const auto relaxed = solve_omt_guarded_product(context, hard, g, true, "1", 1.0);
+    require_test(relaxed.answer == z3::sat, "lattice cuts rejected a feasible strict improvement");
+    const auto omitted = solve_omt_guarded_product(
+        context, hard, g, true, "1", 1.0, (output / "omitted").string(),
+        true, nia::OmtGuardedArtifacts::certificate_only);
+    require_test(omitted.answer == z3::sat && omitted.query_path.empty()
+        && !std::filesystem::exists(output / "omitted.smt2")
+        && !std::filesystem::exists(output / "omitted.json"),
+        "certificate-only mode retained an unsuccessful query");
+    const auto saved = solve_omt_guarded_product(
+        context, hard, g, true, "0", 1.0, (output / "saved").string(),
+        true, nia::OmtGuardedArtifacts::certificate_only);
+    require_test(saved.answer == z3::unsat && read(saved.query_path) == saved.actual_query_smt2
+        && read(saved.certificate_path) == saved.certificate_json,
+        "certificate-only mode failed to publish the exact accepted query and certificate");
+    const auto expired = solve_omt_guarded_product(
+        context, hard, g, true, "0", std::numeric_limits<double>::denorm_min());
+    require_test(expired.answer == z3::unknown && expired.queries == 0, "expired lattice phase attempted a proof");
+    require_test(actual_checks == 6 && optimize_checks == 0 && model_requests == 0,
+        "unexpected lattice check or model count");
+}
+
 int main(int argc,char** argv){
     try{
         require_test(argc==4,"expected mode output library");Dl_info info{};require_test(dladdr(reinterpret_cast<void*>(&Z3_mk_context_rc),&info)&&std::filesystem::equivalent(info.dli_fname,argv[3]),"wrong loaded SDK library");
         const auto output=std::filesystem::absolute(argv[2]);require_test(std::filesystem::create_directory(output),"test output must be new");
-        if(std::string(argv[1])=="pure")pure(output);else if(std::string(argv[1])=="generated")generated(output);else if(std::string(argv[1])=="indexed")indexed(output);else if(std::string(argv[1])=="resources")resources(output);else if(std::string(argv[1])=="parity")parity(output);else throw std::runtime_error("unknown test mode");
+        if(std::string(argv[1])=="pure")pure(output);else if(std::string(argv[1])=="generated")generated(output);else if(std::string(argv[1])=="indexed")indexed(output);else if(std::string(argv[1])=="resources")resources(output);else if(std::string(argv[1])=="parity")parity(output);else if(std::string(argv[1])=="lattice")lattice(output);else throw std::runtime_error("unknown test mode");
         std::cout<<"PASS "<<argv[1]<<" actual_checks="<<actual_checks<<" optimize_checks="<<optimize_checks<<" model_requests="<<model_requests<<'\n';return 0;
     }catch(const std::exception& error){std::cerr<<"FAIL "<<error.what()<<" actual_checks="<<actual_checks<<'\n';return 1;}
 }

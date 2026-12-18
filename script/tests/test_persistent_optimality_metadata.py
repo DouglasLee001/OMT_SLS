@@ -27,6 +27,15 @@ def final_record(window=0, **changes):
     return record | changes
 
 
+def search_only_record():
+    return final_record(
+        is_optimal=False, is_unbounded=True, termination='unbounded_proved',
+        optimality_attempts=0, optimality_status='waiting', optimality_seconds=.051,
+        optimality_proved_value=None, time_to_optimality_seconds=None,
+        optimality_proof_budget_seconds=.2, incumbent_search='direct',
+        incumbent_search_attempts=1, incumbent_search_seconds=.05)
+
+
 class PersistentOptimalityMetadataTests(unittest.TestCase):
     def setUp(self):
         self.module = importlib.import_module('verify_optimize')
@@ -64,6 +73,19 @@ class PersistentOptimalityMetadataTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 self.module.validate_optimality_metadata(
                     final_record(**changes), True, .05, .03, 8, 'min', 1, resume=True)
+
+    def test_incumbent_search_can_end_the_window_before_the_first_finite_probe(self):
+        record = search_only_record()
+        validate = self.module.validate_optimality_metadata
+        self.assertFalse(validate(record, True, .05, .03, 8, 'min', 1, resume=True))
+        no_proof_charge = dict(record, optimality_proof_budget_seconds=0, optimality_seconds=0)
+        self.assertFalse(validate(no_proof_charge, True, .05, .03, 8, 'min', 1, resume=True))
+        for changes in ({'incumbent_search_attempts': 0}, {'incumbent_search': 'disabled'},
+                        {'optimality_proof_budget_seconds': 0}, {'incumbent_search_seconds': .08},
+                        {'incumbent_search_seconds': True},
+                        {'is_optimal': True, 'optimality_status': 'proved'}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate(record | changes, True, .05, .03, 8, 'min', 1, resume=True)
 
 
 class PersistentRetainedRunTests(unittest.TestCase):
@@ -148,6 +170,23 @@ class PersistentReportCsvTests(unittest.TestCase):
             self.write_run(window)
             rows,_=self.module.load_nia_run(self.run)
             self.assertEqual(rows['QF_NIA/test.smt2']['状态'],'A2')
+
+    def test_incumbent_search_accounting_survives_export_to_csv(self):
+        from run_optimize import Config, FIELDS, _optimality_metadata
+
+        config = Config(prove_optimal=True, optimality_stall=.05, optimality_timeout=.03, optimality_resume=True)
+        metadata = _optimality_metadata(search_only_record(), config, 8, 'min', 0,
+                                       {'status': 'sat', 'termination': 'unbounded_proved'}, .1)
+        self.assertLessEqual(metadata.keys(), set(FIELDS))
+        changes = dict(metadata, is_optimal='false', is_unbounded='true', optimality_proved_value='',
+                       time_to_optimality_seconds='', termination='unbounded_proved',
+                       unbounded_status='proved', time_to_unbounded_seconds='.2')
+        self.write_run(**changes)
+        rows, _ = self.module.load_nia_run(self.run)
+        self.assertEqual(rows['QF_NIA/test.smt2']['状态'], 'A1')
+        self.write_run(**dict(changes, incumbent_search_attempts=''))
+        with self.assertRaises(ValueError):
+            self.module.load_nia_run(self.run)
 
     def test_real_csv_rejects_resume_mismatch_invalid_manifest_and_fake_proof(self):
         for kwargs in ({'row_resume':'false'}, {'row_resume':''}, {'row_resume':'TRUE'},

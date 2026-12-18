@@ -53,8 +53,19 @@ def make_parser():
     parser.add_argument('--jobs', type=int, default=80, help='parallel cases on each node')
     parser.add_argument('--timeout', type=float, default=1200, help='total seconds per case, including import')
     parser.add_argument('--memory-mb', type=int, default=53493, help='positive memory allocation per node')
+    parser.add_argument('--initial-z3-after', type=float, default=300.0,
+                        help='seconds before trying original-formula SMT for the first model, or 0 to disable')
+    parser.add_argument('--initial-z3-timeout', type=float, default=120.0,
+                        help='maximum wall seconds for the first-model SMT attempt')
     parser.add_argument('--solver', type=Path, default=TREE / 'build/z3')
+    parser.add_argument('--build-record', type=Path, help='use this build receipt instead of the historical embedding receipt')
     parser.add_argument('--output', type=Path, help='new run directory; default: result/NIA_<timestamp>')
+    parser.add_argument('--no-optimality-cutset', action='store_true',
+                        help='disable finite coverage without changing the other proof stages')
+    parser.add_argument('--no-unbounded-ray', action='store_true',
+                        help='disable constructive ray proof but keep finite large-target search')
+    parser.add_argument('--hash-inputs', action='store_true',
+                        help='record SHA-256 of each source input for paired experiments')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--limit', type=int, help='optional small prefix for diagnostics')
     selection.add_argument('--selection-from', type=Path,
@@ -81,10 +92,12 @@ def make_config(args):
                          jobs=args.jobs, timeout=args.timeout, subset='all', selection_suite='all',
                          selection_complete=args.limit is None and args.selection_from is None,
                          use_target=False, stop_at_known_optimum=False,
-                         large_target=1000000, prove_unbounded=True, unbounded_threshold=1000000,
+                         large_target=1000000, prove_unbounded=not args.no_unbounded_ray, unbounded_threshold=1000000,
                          prove_optimal=True, optimality_stall=10, optimality_timeout=30,
-                         optimality_resume=True, optimality_burst=True, optimality_cutset=not plain_proof,
-                         optimality_balanced=True, initial_z3_after=300, initial_z3_timeout=120)
+                         optimality_resume=True, optimality_burst=True,
+                         optimality_cutset=not (plain_proof or args.no_optimality_cutset),
+                         optimality_balanced=True, initial_z3_after=args.initial_z3_after,
+                         initial_z3_timeout=args.initial_z3_timeout)
 
 
 def runtime_adapter():
@@ -243,7 +256,11 @@ def prepare(cases, config, args):
     state['snapshot']['launcher'] = copy(Path(__file__).resolve(), 'source/script/run_embedded_slurm.py')
     copy(Path(__file__).with_name('runtime_adapter.py'), 'source/script/runtime_adapter.py')
     copy(Path(__file__).with_name('independent_scheduler.py'), 'source/script/independent_scheduler.py')
-    copy(BUILD_RECORD, 'source/embedding-build.json')
+    # Freeze the CSV producer and its readers together so their accounting
+    # schema matches the native optimizer rather than the historical harness.
+    for name in ('run_optimize.py', 'verify_optimize.py', 'report_results.py'):
+        copy(WORKSPACE / 'script' / name, f'source/script/{name}')
+    copy(args.build_record or BUILD_RECORD, 'source/embedding-build.json')
     launcher.write_json(output / 'source/solver_options.json', dict(solver_options=options))
     files['source/solver_options.json'] = hashlib.sha256((output / 'source/solver_options.json').read_bytes()).hexdigest()
     launcher.write_json(output / 'source/scheduler_options.json', dict(queue_workers=args.queue_workers))
@@ -273,7 +290,14 @@ def prepare(cases, config, args):
     manifest.update(solver_kind='z3-nia', actual_converter='embedded C++ importer',
                     actual_converter_sha256=solver_hash, embedded_receipt='source/embedded_receipt.json',
                     scheduler_mode='independent', shard_count=shard_count, node_pool=list(state['nodes']),
-                    solver_options=options, selection_from=selection, queue_workers=args.queue_workers)
+                    solver_options=options, selection_from=selection, queue_workers=args.queue_workers,
+                    memory_mb=args.memory_mb)
+    for option in options:
+        if option.startswith('--seed='):
+            manifest['seed'] = int(option.partition('=')[2])
+    if args.hash_inputs:
+        for entry in manifest['cases']:
+            entry['source_sha256'] = hashlib.sha256(Path(entry['source']).read_bytes()).hexdigest()
     if args.cases_per_shard is not None:
         state['cases_per_shard'] = manifest['cases_per_shard'] = args.cases_per_shard
     launcher.write_json(output / 'manifest.json', manifest)
@@ -337,7 +361,12 @@ def independent_worker(output, rank):
         os.environ.update(snapshot.snapshot_environment(state['snapshot']))
         config = runner.replace(launcher.config_from_record(state['config']), selection_complete=False)
         manifest = json.loads((output / 'manifest.json').read_text())
-        cases = [launcher.case_from_record(manifest['cases'][i]) for i in state['shards'][rank]]
+        entries = [manifest['cases'][i] for i in state['shards'][rank]]
+        for entry in entries:
+            if ('source_sha256' in entry and
+                    hashlib.sha256(Path(entry['source']).read_bytes()).hexdigest() != entry['source_sha256']):
+                raise ValueError(f'benchmark changed after freezing: {entry["source"]}')
+        cases = [launcher.case_from_record(entry) for entry in entries]
         probe_solver_options(config.solver, options)
         code = runner.run_batch(cases, config, staging)
     except Exception as exc:

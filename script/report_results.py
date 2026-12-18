@@ -108,9 +108,9 @@ def completed_summary(summary, count):
 def own_optimality_report(row, manifest, name, best, wall):
     """Accept own finite proofs only with the opt-in protocol and matching budget."""
     if __package__:
-        from .verify_optimize import OPTIMALITY_ADAPTIVE_FIELDS, validate_optimality_metadata
+        from .verify_optimize import OPTIMALITY_ADAPTIVE_FIELDS, OPTIMALITY_SEARCH_FIELDS, validate_optimality_metadata
     else:
-        from verify_optimize import OPTIMALITY_ADAPTIVE_FIELDS, validate_optimality_metadata
+        from verify_optimize import OPTIMALITY_ADAPTIVE_FIELDS, OPTIMALITY_SEARCH_FIELDS, validate_optimality_metadata
     if (manifest.get('scalar_target_enabled') is not False
             or manifest.get('known_optimum_stop_enabled') is not False
             or row.get('prove_optimal') != 'true'):
@@ -148,7 +148,8 @@ def own_optimality_report(row, manifest, name, best, wall):
     if attempts == duration == status == '':
         if (true(row.get('is_optimal')) or row.get('optimality_proved_value')
                 or row.get('time_to_optimality_seconds') or row.get('termination') == 'optimality_proved'
-                or any(row.get(field) not in (None, '') for field in OPTIMALITY_ADAPTIVE_FIELDS)):
+                or any(row.get(field) not in (None, '') for field in (*OPTIMALITY_ADAPTIVE_FIELDS,
+                                                                    *OPTIMALITY_SEARCH_FIELDS))):
             raise ValueError(f'Optimality claim lacks final proof metadata: {name}')
         return False
     if not isinstance(attempts, str) or re.fullmatch(r'[0-9]+', attempts) is None:
@@ -183,6 +184,14 @@ def own_optimality_report(row, manifest, name, best, wall):
         native.update(optimality_schedule=schedule,
                       optimality_next_timeout_seconds=float(checked_time(next_timeout, name)),
                       optimality_sat_models_accepted=int(accepted))
+    mode, search_attempts, search_seconds, proof_budget = (row.get(field) for field in OPTIMALITY_SEARCH_FIELDS)
+    if any(value not in (None, '') for value in (mode, search_attempts, search_seconds, proof_budget)):
+        if (not mode or not search_attempts or re.fullmatch(r'[0-9]+', search_attempts) is None
+                or search_seconds in (None, '') or proof_budget in (None, '')):
+            raise ValueError(f'Incomplete incumbent search metadata for {name}')
+        native.update(incumbent_search=mode, incumbent_search_attempts=int(search_attempts),
+                      incumbent_search_seconds=float(checked_time(search_seconds, name)),
+                      optimality_proof_budget_seconds=float(checked_time(proof_budget, name)))
     return validate_optimality_metadata(
         native, True, manifest['optimality_stall_seconds'], manifest['optimality_timeout_seconds'],
         None if best is None else int(Decimal(best)), row['direction'],

@@ -240,36 +240,12 @@ def evaluate_model(native, model_text):
     return polynomial(native["objective"])
 
 
-def verify_unbounded_certificate(native, certificate, model_text=None):
-    """Check an integer affine ray with exact arithmetic; return its base objective.
-
-    Only explicitly fixed integer variables are substituted before canonical
-    monomials are combined. Every selected literal must then be affine, remain
-    true for every integer t >= 0, and collectively cover the full hard CNF.
-    """
-    require(isinstance(certificate, dict), "unbounded certificate must be an object")
-    require(certificate.get("kind") == "lia_ray" and type(certificate.get("version")) is int
-            and certificate["version"] == 1, "unsupported unbounded certificate kind/version")
+def verify_ray_base(native, base, model_text):
     variables = native["variables"]
-    require(set(variables) == set(range(len(variables))), "ray requires contiguous native variable indices")
-    base, direction = certificate.get("base"), certificate.get("direction")
-    require(isinstance(base, list) and isinstance(direction, list)
-            and len(base) == len(direction) == len(variables), "unbounded base/direction variable count mismatch")
-    base = [integer(value, "unbounded base value") for value in base]
-    direction = [integer(value, "unbounded direction value") for value in direction]
-    fixed, chosen = certificate.get("fixed"), certificate.get("literals")
-    require(isinstance(fixed, list) and all(type(index) is int and index in variables
-            and variables[index][0] == "I" for index in fixed)
-            and len(set(fixed)) == len(fixed), "invalid unbounded fixed variable set")
-    require(isinstance(chosen, list) and all(type(literal) is int and abs(literal) in native["literals"]
-            for literal in chosen) and len(set(chosen)) == len(chosen), "invalid unbounded chosen literal set")
-    fixed, chosen = set(fixed), set(chosen)
     rows = []
     for index, (kind, name) in variables.items():
         if kind == "B":
             require(base[index] in (-1, 1), "unbounded Boolean base must be -1 or 1")
-        require((index not in fixed and kind != "B") or direction[index] == 0,
-                "unbounded fixed/Boolean variable has nonzero direction")
         rows.append(name + "\t" + (str(base[index]) if kind == "I" else
                                     ("true" if base[index] == 1 else "false")))
     base_objective = evaluate_model(native, "\n".join(rows) + ("\n" if rows else ""))
@@ -280,6 +256,135 @@ def verify_unbounded_certificate(native, certificate, model_text=None):
         for index, (kind, name) in variables.items():
             actual = integer(supplied[name], "retained model value") if kind == "I" else (1 if supplied[name] == "true" else -1)
             require(actual == base[index], "unbounded certificate base differs from retained model")
+    return base_objective
+
+
+def verify_polynomial_ray(native, certificate, base, chosen, model_text):
+    """Check a polynomial point for every integer in the certified tail."""
+    max_bits, max_degree = 4096, 32
+    work = 0
+
+    def number(raw, label):
+        require(isinstance(raw, str) and len(raw) <= 1235, f"{label} exceeds certificate limits")
+        value = integer(raw, label)
+        require(str(value) == raw and value.bit_length() <= max_bits, f"invalid {label}")
+        return value
+
+    def coefficients(raw):
+        require(isinstance(raw, list) and len(raw) <= max_degree + 1, "invalid ray coefficient array")
+        result = tuple(number(c, "ray coefficient") for c in raw)
+        require(not result or result[-1] != 0, "polynomial ray coefficient array is not canonical")
+        return result
+
+    def canonical(values):
+        while values and values[-1] == 0:
+            values.pop()
+        require(all(c.bit_length() <= max_bits for c in values), "ray arithmetic exceeds certificate limits")
+        return tuple(values)
+
+    def multiply(a, b):
+        nonlocal work
+        if not a or not b:
+            return ()
+        size = len(a) + len(b) - 1
+        work += len(a) * len(b)
+        require(size <= max_degree + 1 and work <= 2_000_000, "ray arithmetic exceeds certificate work limits")
+        values = [0] * size
+        for j, av in enumerate(a):
+            for k, bv in enumerate(b):
+                values[j + k] += av * bv
+        return canonical(values)
+
+    def power(poly, exponent):
+        result = (1,)
+        while exponent:
+            if exponent & 1:
+                result = multiply(result, poly)
+            exponent >>= 1
+            if exponent:
+                poly = multiply(poly, poly)
+        return result
+
+    raw_coordinates = certificate.get("coordinates")
+    require(isinstance(raw_coordinates, list) and len(raw_coordinates) == len(base),
+            "polynomial ray coordinate count differs from base")
+    coordinates = [coefficients(raw) for raw in raw_coordinates]
+    for index, poly in enumerate(coordinates):
+        require((poly[0] if poly else 0) == base[index], "polynomial ray coordinate differs from base")
+        if native["variables"][index][0] == "B":
+            require(poly in ((-1,), (1,)), "polynomial ray changes a Boolean coordinate")
+    base_objective = verify_ray_base(native, base, model_text)
+    start = number(certificate.get("start"), "ray tail start")
+    require(start >= 0, "polynomial ray tail starts below zero")
+
+    def along_ray(expression):
+        values = [0] * (max_degree + 1)
+        for factors, coefficient in canonical_monomials(expression).items():
+            if any(not coordinates[index] for index, _ in factors):
+                continue
+            term = (coefficient,)
+            for index, exponent in factors:
+                term = multiply(term, power(coordinates[index], exponent))
+            for degree, value in enumerate(term):
+                values[degree] += value
+        return canonical(values)
+
+    def tail_sign(poly):
+        if not poly:
+            return 0
+        leading = poly[-1]
+        if len(poly) > 1:
+            require(start >= 1 and start * abs(leading) > sum(map(abs, poly[:-1])),
+                    "polynomial ray tail start does not establish the leading sign")
+        return 1 if leading > 0 else -1
+
+    require(all(any(literal in chosen for literal in clause) for clause in native["clauses"]),
+            "polynomial ray literals do not cover every hard clause")
+    for signed in chosen:
+        kind, expression = native["literals"][abs(signed)]
+        if kind == "B":
+            positive = base[expression] == 1
+        else:
+            sign = tail_sign(along_ray(expression))
+            positive = sign == 0 if kind == "E" else sign <= 0
+        require(positive == (signed > 0), "chosen literal fails on the polynomial ray tail")
+    objective = along_ray(native["objective"])
+    require(objective == coefficients(certificate.get("objective_polynomial")) and objective
+            and objective[0] == base_objective, "polynomial ray objective disagrees with exact substitution")
+    require(len(objective) > 1 and (objective[-1] < 0 if native["direction"] == "min" else objective[-1] > 0),
+            "polynomial ray objective does not strictly improve without bound")
+    return base_objective
+
+
+def verify_unbounded_certificate(native, certificate, model_text=None):
+    """Check an integer ray with exact arithmetic and return its base objective."""
+    require(isinstance(certificate, dict), "unbounded certificate must be an object")
+    kind = certificate.get("kind")
+    require(kind in ("lia_ray", "polynomial_ray") and type(certificate.get("version")) is int
+            and certificate["version"] == 1, "unsupported unbounded certificate kind/version")
+    variables = native["variables"]
+    require(set(variables) == set(range(len(variables))), "ray requires contiguous native variable indices")
+    base, chosen = certificate.get("base"), certificate.get("literals")
+    require(isinstance(base, list) and len(base) == len(variables), "unbounded ray base variable count mismatch")
+    base = [integer(value, "unbounded base value") for value in base]
+    require(isinstance(chosen, list) and all(type(literal) is int and abs(literal) in native["literals"]
+            for literal in chosen) and len(set(chosen)) == len(chosen), "invalid unbounded chosen literal set")
+    chosen = set(chosen)
+    if kind == "polynomial_ray":
+        return verify_polynomial_ray(native, certificate, base, chosen, model_text)
+
+    direction, fixed = certificate.get("direction"), certificate.get("fixed")
+    require(isinstance(direction, list) and len(direction) == len(variables),
+            "unbounded base/direction variable count mismatch")
+    direction = [integer(value, "unbounded direction value") for value in direction]
+    require(isinstance(fixed, list) and all(type(index) is int and index in variables
+            and variables[index][0] == "I" for index in fixed)
+            and len(set(fixed)) == len(fixed), "invalid unbounded fixed variable set")
+    fixed = set(fixed)
+    for index, (sort, _) in variables.items():
+        require((index not in fixed and sort != "B") or direction[index] == 0,
+                "unbounded fixed/Boolean variable has nonzero direction")
+    base_objective = verify_ray_base(native, base, model_text)
 
     def affine(expression):
         monomials = {}
@@ -481,6 +586,8 @@ OPTIMALITY_FIELDS = ("prove_optimal", "optimality_stall_seconds", "optimality_ti
                      "time_to_optimality_seconds", "optimality_proved_value")
 OPTIMALITY_ADAPTIVE_FIELDS = ("optimality_schedule", "optimality_next_timeout_seconds",
                              "optimality_sat_models_accepted")
+OPTIMALITY_SEARCH_FIELDS = ("incumbent_search", "incumbent_search_attempts", "incumbent_search_seconds",
+                            "optimality_proof_budget_seconds")
 
 
 def validate_optimality_adaptive_metadata(final, enabled, best, search_window=0, resume=False,
@@ -565,7 +672,21 @@ def validate_optimality_metadata(final, enabled, stall, timeout, best, direction
     require((status == "disabled") == (not enabled), "native optimality status contradicts configuration")
     require(type(final.get("is_optimal")) is bool, "invalid native is_optimal flag")
     require((status == "proved") == final["is_optimal"], "native optimality proof flag/status disagree")
-    require(attempts or duration == 0, "native optimality activity without an attempt")
+    # The incumbent search can finish a shared window before any finite proof
+    # query starts, for example when its new model enables a ray certificate.
+    search_mode = final.get("incumbent_search", "disabled")
+    search_attempts = final.get("incumbent_search_attempts", 0)
+    require(search_mode in ("disabled", "direct", "affine", "sparse"), "invalid native incumbent_search")
+    require(type(search_attempts) is int and search_attempts >= 0
+            and (not search_attempts or (enabled and search_mode != "disabled" and best is not None)),
+            "invalid native incumbent_search_attempts")
+    search_duration = seconds(final.get("incumbent_search_seconds", 0), "native incumbent_search_seconds")
+    require(search_duration <= elapsed + 1e-6 and (search_attempts or search_duration == 0),
+            "invalid native incumbent search duration")
+    shared_budget = seconds(final.get("optimality_proof_budget_seconds", 0), "native optimality_proof_budget_seconds")
+    charged_search = search_duration if shared_budget else 0
+    require(charged_search <= duration + 1e-6, "incumbent search exceeds charged optimality time")
+    require(attempts or duration == 0 or charged_search > 0, "native optimality activity without an attempt")
     require(status != "waiting" or attempts == 0, "native optimality waiting status has an attempt")
     require(status not in ("proved", "sat", "unknown") or attempts > 0,
             "native optimality result lacks its attempt")
@@ -638,6 +759,10 @@ def audit_optimality(final, row, enabled, stall, timeout, best, direction, budge
     for field in OPTIMALITY_ADAPTIVE_FIELDS:
         require(row.get(field, "") == (str(final[field]) if field in final else ""),
                 "CSV/native " + field + " mismatch")
+    if any(row.get(field) for field in OPTIMALITY_SEARCH_FIELDS):
+        for field in OPTIMALITY_SEARCH_FIELDS:
+            require(field in final and row.get(field) == str(final[field]),
+                    "CSV/native " + field + " mismatch")
     accepted = (claimed and offset is not None and final["elapsed_seconds"] + offset <= budget
                 and row["status"] == "sat"
                 and row["termination"] not in ("wall_timeout", "interrupted", "error", "worker_error"))
@@ -674,6 +799,54 @@ def validate_unbounded_metadata(final, enabled, threshold, best, direction, nati
     # be preempted. Acceptance instead enforces the complete case deadline.
     require(duration <= elapsed + 1e-6, "native unbounded_seconds exceeds native elapsed time")
     status = final["unbounded_status"]
+    backend = final.get("unbounded_direction_backend")
+    trajectory = backend in ("trajectory", "polynomial_trajectory", "mixed_trajectory", "mask_trajectory",
+                             "projected_trajectory", "restored_trajectory")
+    projection = final.get("unbounded_direction_backend") == "axis_projection"
+    step_domain = final.get("unbounded_direction_backend") == "step_domain_ray"
+    constructive = trajectory or step_domain
+    if trajectory:
+        ray_attempts = final.get("trajectory_ray_attempts")
+        require(type(ray_attempts) is int and ray_attempts > 0 and final["is_unbounded"],
+                "trajectory ray lacks a successful check")
+        if backend == "mask_trajectory" or final.get("mask_trajectory_ray") is True:
+            require(backend == "mask_trajectory" and final.get("mask_trajectory_ray") is True
+                    and not any(final.get(k) for k in ("projected_trajectory_ray", "restore_trajectory_ray",
+                                                      "polynomial_trajectory_ray", "mixed_trajectory_ray")),
+                    "inconsistent mask trajectory configuration")
+        projected = backend in ("projected_trajectory", "restored_trajectory")
+        if final.get("projected_trajectory_only") is True:
+            require(projected, "standalone projection reported a different trajectory backend")
+        if projected:
+            projections = final.get("projected_ray_attempts")
+            require(final.get("projected_trajectory_ray") is True
+                    and type(projections) is int and 0 < projections <= ray_attempts,
+                    "projected trajectory lacks a checked displacement")
+            if backend == "restored_trajectory":
+                require(final.get("restore_trajectory_ray") is True,
+                        "restored trajectory without support restoration")
+        if backend == "mixed_trajectory":
+            mixed_attempts = final.get("mixed_ray_attempts")
+            require(final.get("mixed_trajectory_ray") is True
+                    and type(mixed_attempts) is int and 0 < mixed_attempts <= ray_attempts,
+                    "mixed trajectory ray lacks a checked combination")
+        ray_seconds = seconds(final.get("trajectory_ray_seconds"), "native trajectory_ray_seconds")
+        require(duration <= ray_seconds + 1e-6 and ray_seconds <= elapsed + 1e-6,
+                "trajectory ray duration contradicts elapsed time")
+    if projection:
+        require(final.get("axis_projection_status") == "proved" and queries > 0 and final["is_unbounded"],
+                "objective axis projection lacks a successful check")
+        projection_seconds = seconds(final.get("axis_projection_seconds"), "native axis_projection_seconds")
+        require(duration <= projection_seconds + 1e-6 and projection_seconds <= elapsed + 1e-6,
+                "axis projection duration contradicts elapsed time")
+    if step_domain:
+        ray_attempts = final.get("step_domain_ray_attempts")
+        require(final.get("step_domain_ray") is True and type(ray_attempts) is int
+                and ray_attempts > 0 and final["is_unbounded"],
+                "step domain ray lacks a successful check")
+        ray_seconds = seconds(final.get("step_domain_ray_seconds"), "native step_domain_ray_seconds")
+        require(duration <= ray_seconds + 1e-6 and ray_seconds <= elapsed + 1e-6,
+                "step domain ray duration contradicts elapsed time")
     require(status in ("disabled", "waiting", "not_found", "unknown", "budget", "proved"),
             "invalid native unbounded_status")
     require((status == "disabled") == (not enabled), "native unbounded status contradicts configuration")
@@ -683,12 +856,15 @@ def validate_unbounded_metadata(final, enabled, threshold, best, direction, nati
     require(status not in ("proved", "not_found", "unknown") or attempts == 1,
             "native unbounded result lacks its attempt")
     if attempts:
-        require(enabled and best is not None and (best <= -threshold if direction == "min" else best >= threshold),
+        require(enabled and best is not None and
+                (constructive or projection or (best <= -threshold if direction == "min" else best >= threshold)),
                 "native unbounded attempt lacks a threshold-reaching incumbent")
     if not enabled:
         require(attempts == queries == duration == 0, "disabled unbounded proof has activity")
     if final["is_unbounded"]:
-        require(queries > 0 and final.get("status") == "sat" and final.get("model_validated") is True
+        if final.get("trajectory_only_ray") is True:
+            require(constructive, "trajectory-only run used a different unbounded certificate backend")
+        require((queries > 0 or constructive) and final.get("status") == "sat" and final.get("model_validated") is True
                 and final.get("is_optimal") is False and final.get("event") == "final"
                 and final.get("termination") == "unbounded_proved",
                 "native unbounded proof lacks validated SAT result and proof termination")
@@ -704,8 +880,13 @@ def validate_unbounded_metadata(final, enabled, threshold, best, direction, nati
         if best_elapsed is None:
             best_elapsed = final.get("time_to_best_seconds")
         if best_elapsed is not None:
-            require(completion - duration + 1e-6 >= seconds(best_elapsed, "native best incumbent time"),
-                    "native unbounded proof starts before its validated base incumbent")
+            witness_time = seconds(best_elapsed, "native best incumbent time")
+            if projection:
+                require(completion + 1e-6 >= witness_time,
+                        "axis projection completed before publication of its validated witness")
+            else:
+                require(completion - duration + 1e-6 >= witness_time,
+                        "native unbounded proof starts before its validated base incumbent")
     else:
         require(final["time_to_unbounded_seconds"] is None and final["unbounded_certificate"] is None,
                 "native unproved result carries a proof time/certificate")
